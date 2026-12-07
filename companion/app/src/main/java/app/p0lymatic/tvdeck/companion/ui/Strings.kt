@@ -56,7 +56,8 @@ data class CompanionStrings(
     val languageLabel: String,
     val feelsLike: String,
     val wsLive: String,
-    val wsHttp: String
+    val wsHttp: String,
+    val remoteBackToTv: String
 )
 
 fun getStrings(lang: String): CompanionStrings = if (lang == "en") {
@@ -114,7 +115,8 @@ fun getStrings(lang: String): CompanionStrings = if (lang == "en") {
         languageLabel = "TV & App Language",
         feelsLike = "feels like",
         wsLive = "WS Live",
-        wsHttp = "HTTP"
+        wsHttp = "HTTP",
+        remoteBackToTv = "Remote Back → TV"
     )
 } else {
     CompanionStrings(
@@ -171,7 +173,8 @@ fun getStrings(lang: String): CompanionStrings = if (lang == "en") {
         languageLabel = "Язык ТВ и компаньона",
         feelsLike = "ощущается",
         wsLive = "WS Live",
-        wsHttp = "HTTP"
+        wsHttp = "HTTP",
+        remoteBackToTv = "Назад на пульте → ТВ"
     )
 }
 

@@ -55,6 +55,8 @@ fun SystemScreen(
     onRefreshSystem: () -> Unit,
     themeMode: ThemeMode,
     onThemeChange: (ThemeMode) -> Unit,
+    remoteBackToTv: Boolean,
+    onRemoteBackToTvChange: (Boolean) -> Unit,
     onRefreshPrefs: () -> Unit,
     s: CompanionStrings,
     onToast: (String) -> Unit
@@ -88,7 +90,7 @@ fun SystemScreen(
             0 -> LaunchersSub(api, launchers, onRefreshSystem, s, onToast)
             1 -> ServicesSub(api, services, onRefreshSystem, s, onToast)
             2 -> NetworkSub(api, network, onRefreshSystem, onToast)
-            else -> SettingsSub(api, prefs, qol, onRefreshSystem, themeMode, onThemeChange, onRefreshPrefs, s, onToast)
+            else -> SettingsSub(api, prefs, qol, onRefreshSystem, themeMode, onThemeChange, remoteBackToTv, onRemoteBackToTvChange, onRefreshPrefs, s, onToast)
         }
     }
 }
@@ -340,6 +342,8 @@ private fun SettingsSub(
     onRefreshSystem: () -> Unit,
     themeMode: ThemeMode,
     onThemeChange: (ThemeMode) -> Unit,
+    remoteBackToTv: Boolean,
+    onRemoteBackToTvChange: (Boolean) -> Unit,
     onRefreshPrefs: () -> Unit,
     s: CompanionStrings,
     onToast: (String) -> Unit
@@ -368,6 +372,17 @@ private fun SettingsSub(
                             Text(m.name.lowercase().replaceFirstChar { it.uppercase() })
                         }
                     }
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(s.remoteBackToTv, style = MaterialTheme.typography.bodyLarge)
+                    Switch(
+                        checked = remoteBackToTv,
+                        onCheckedChange = onRemoteBackToTvChange
+                    )
                 }
             }
         }

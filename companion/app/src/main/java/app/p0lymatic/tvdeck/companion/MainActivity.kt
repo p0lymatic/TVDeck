@@ -4,6 +4,7 @@ import android.content.Intent
 import android.os.Bundle
 import android.view.KeyEvent
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
@@ -49,6 +50,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -186,6 +189,19 @@ private fun CompanionApp(
     var foss by remember { mutableStateOf<List<FossAppStatus>>(emptyList()) }
 
     var showConnectSheet by remember { mutableStateOf(false) }
+    var remoteBackToTv by remember { mutableStateOf(repo.isRemoteBackToTv()) }
+    val haptics = LocalHapticFeedback.current
+
+    BackHandler(enabled = tab != CompanionTab.OVERVIEW) {
+        if (tab == CompanionTab.REMOTE && remoteBackToTv && activeDevice != null) {
+            haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+            if (!ws.sendKey("KEYCODE_BACK")) {
+                baseScope.launch(safeHandler) { runCatching { api.sendKey("KEYCODE_BACK") } }
+            }
+        } else {
+            tab = CompanionTab.OVERVIEW
+        }
+    }
 
     val lang = prefs?.language ?: "ru"
     val s = remember(lang) { getStrings(lang) }
@@ -403,6 +419,11 @@ private fun CompanionApp(
                     onRefreshSystem = ::refreshSystem,
                     themeMode = themeMode,
                     onThemeChange = onThemeChange,
+                    remoteBackToTv = remoteBackToTv,
+                    onRemoteBackToTvChange = {
+                        remoteBackToTv = it
+                        repo.setRemoteBackToTv(it)
+                    },
                     onRefreshPrefs = ::refreshCore,
                     s = s,
                     onToast = ::toast

@@ -21,6 +21,12 @@ class DeviceRepository(context: Context) {
         prefs.edit().putString("theme_mode", mode.name).apply()
     }
 
+    fun isRemoteBackToTv(): Boolean = prefs.getBoolean("remote_back_to_tv", true)
+
+    fun setRemoteBackToTv(enabled: Boolean) {
+        prefs.edit().putBoolean("remote_back_to_tv", enabled).apply()
+    }
+
     fun getSavedDevices(): List<TvDevice> {
         val raw = prefs.getString("devices", null) ?: return emptyList()
         return try {
