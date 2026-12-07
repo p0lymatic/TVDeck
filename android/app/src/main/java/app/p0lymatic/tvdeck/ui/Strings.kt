@@ -50,7 +50,9 @@ data class TvStrings(
     val regenerateToken: String,
     val enabled: String,
     val disabled: String,
-    val feelsLike: String
+    val feelsLike: String,
+    val keepWifiAwake: String,
+    val watchdogLocalSend: String
 )
 
 fun getTvStrings(lang: String): TvStrings = if (lang == "en") {
@@ -102,7 +104,9 @@ fun getTvStrings(lang: String): TvStrings = if (lang == "en") {
         regenerateToken = "Regenerate Token",
         enabled = "On",
         disabled = "Off",
-        feelsLike = "feels like"
+        feelsLike = "feels like",
+        keepWifiAwake = "Keep Wi-Fi Awake",
+        watchdogLocalSend = "LocalSend Watchdog"
     )
 } else {
     TvStrings(
@@ -153,7 +157,9 @@ fun getTvStrings(lang: String): TvStrings = if (lang == "en") {
         regenerateToken = "Обновить токен",
         enabled = "Вкл",
         disabled = "Выкл",
-        feelsLike = "ощущается"
+        feelsLike = "ощущается",
+        keepWifiAwake = "Не усыплять Wi-Fi",
+        watchdogLocalSend = "Автоподъём LocalSend"
     )
 }
 

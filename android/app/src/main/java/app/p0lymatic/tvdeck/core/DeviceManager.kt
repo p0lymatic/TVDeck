@@ -122,7 +122,9 @@ class DeviceManager(
             authRequired = prefs.getBoolean("auth_required", false),
             apiToken = getApiToken(),
             webServerPort = getWebPort(),
-            autostartOnBoot = isAutostartOnBoot()
+            autostartOnBoot = isAutostartOnBoot(),
+            keepWifiAwake = prefs.getBoolean("keep_wifi_awake", true),
+            watchdogLocalSend = prefs.getBoolean("watchdog_localsend", true)
         )
     }
 
@@ -132,7 +134,9 @@ class DeviceManager(
         showWeather: Boolean? = null,
         weatherCity: String? = null,
         authRequired: Boolean? = null,
-        autostartOnBoot: Boolean? = null
+        autostartOnBoot: Boolean? = null,
+        keepWifiAwake: Boolean? = null,
+        watchdogLocalSend: Boolean? = null
     ): UserPreferences {
         val ed = prefs.edit()
         var invalidateWeather = false
@@ -148,10 +152,43 @@ class DeviceManager(
         }
         if (authRequired != null) ed.putBoolean("auth_required", authRequired)
         if (autostartOnBoot != null) ed.putBoolean("autostart_boot", autostartOnBoot)
+        if (keepWifiAwake != null) ed.putBoolean("keep_wifi_awake", keepWifiAwake)
+        if (watchdogLocalSend != null) ed.putBoolean("watchdog_localsend", watchdogLocalSend)
         ed.apply()
         if (invalidateWeather) weatherClient.invalidate()
         notifyRefresh("preferences")
         return getPreferences()
+    }
+
+    suspend fun ensureBackgroundPersistence() {
+        val pkgs = listOf("app.p0lymatic.tvdeck", "org.localsend.localsend_app", "com.follow.clash")
+        val cmd = pkgs.joinToString("; ") { pkg ->
+            "dumpsys deviceidle whitelist +$pkg; cmd appops set $pkg RUN_IN_BACKGROUND allow; cmd appops set $pkg RUN_ANY_IN_BACKGROUND allow; am set-standby-bucket $pkg active"
+        }
+        adb.shell(cmd)
+    }
+
+    suspend fun checkAndReviveLocalSend(isStartup: Boolean) {
+        val installed = getAllInstalledPackagesMap().containsKey("org.localsend.localsend_app")
+        if (!installed) return
+        val pid = adb.shell("pidof org.localsend.localsend_app").output.trim()
+        if (pid.isNotEmpty()) return
+
+        if (!isStartup) {
+            val state = adb.shell("dumpsys activity activities | grep mResumedActivity; echo '---'; dumpsys power | grep mWakefulness=").output
+            val parts = state.split("---")
+            val resumed = parts.getOrNull(0) ?: ""
+            val wake = parts.getOrNull(1) ?: ""
+            val screenAsleep = !wake.contains("mWakefulness=Awake")
+            val onLauncher = resumed.contains("me.efesser.flauncher") ||
+                resumed.contains("com.google.android.apps.tv.launcherx") ||
+                resumed.contains("app.p0lymatic.tvdeck")
+            if (!screenAsleep && !onLauncher) {
+                return
+            }
+        }
+        adb.shell("monkey -p org.localsend.localsend_app -c android.intent.category.LAUNCHER 1; sleep 2; input keyevent KEYCODE_HOME")
+        notifyRefresh("network")
     }
 
     fun getDiscoveryInfo(): DiscoveryInfo {

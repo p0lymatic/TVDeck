@@ -175,7 +175,9 @@ data class UserPreferences(
     val authRequired: Boolean,
     val apiToken: String,
     val webServerPort: Int,
-    val autostartOnBoot: Boolean
+    val autostartOnBoot: Boolean,
+    val keepWifiAwake: Boolean = true,
+    val watchdogLocalSend: Boolean = true
 ) {
     fun toJson(includeToken: Boolean = true): JSONObject = JSONObject().apply {
         put("language", language)
@@ -186,6 +188,8 @@ data class UserPreferences(
         if (includeToken) put("apiToken", apiToken)
         put("webServerPort", webServerPort)
         put("autostartOnBoot", autostartOnBoot)
+        put("keepWifiAwake", keepWifiAwake)
+        put("watchdogLocalSend", watchdogLocalSend)
     }
 }
 

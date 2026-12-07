@@ -7,8 +7,10 @@ import android.app.PendingIntent
 import android.app.Service
 import android.content.Context
 import android.content.Intent
+import android.net.wifi.WifiManager
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import app.p0lymatic.tvdeck.R
 import app.p0lymatic.tvdeck.core.AppContainer
 import app.p0lymatic.tvdeck.ui.MainActivity
@@ -16,12 +18,16 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 
 class WebServerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var server: WebServer? = null
     private var nsd: NsdAdvertiser? = null
+    private var wifiLock: WifiManager.WifiLock? = null
+    private var wakeLock: PowerManager.WakeLock? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -33,6 +39,10 @@ class WebServerService : Service() {
 
         startForeground(NOTIF_ID, buildNotification("http://$ip:$port"))
 
+        if (dm.getPreferences().keepWifiAwake) {
+            acquireLocks()
+        }
+
         try {
             server = WebServer(this, dm, port).apply { start() }
         } catch (_: Exception) {
@@ -41,12 +51,43 @@ class WebServerService : Service() {
         nsd = NsdAdvertiser(this, dm).apply { start(port) }
 
         scope.launch {
-            dm.adb.ensureConnected()
+            if (dm.adb.ensureConnected()) {
+                dm.ensureBackgroundPersistence()
+                if (dm.getPreferences().watchdogLocalSend) {
+                    dm.checkAndReviveLocalSend(isStartup = true)
+                }
+            }
+            while (isActive) {
+                delay(3 * 60 * 1000L)
+                if (dm.getPreferences().watchdogLocalSend && dm.adb.ensureConnected()) {
+                    dm.checkAndReviveLocalSend(isStartup = false)
+                }
+            }
         }
         scope.launch {
             dm.adb.state.collect {
                 dm.notifyRefresh("adb")
             }
+        }
+    }
+
+    private fun acquireLocks() {
+        try {
+            val wm = applicationContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+            @Suppress("DEPRECATION")
+            wifiLock = wm?.createWifiLock(WifiManager.WIFI_MODE_FULL_HIGH_PERF, "TVDeck:WifiLock")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
+        }
+        try {
+            val pm = applicationContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            wakeLock = pm?.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "TVDeck:WakeLock")?.apply {
+                setReferenceCounted(false)
+                acquire()
+            }
+        } catch (_: Exception) {
         }
     }
 
@@ -56,6 +97,10 @@ class WebServerService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        try { if (wifiLock?.isHeld == true) wifiLock?.release() } catch (_: Exception) {}
+        try { if (wakeLock?.isHeld == true) wakeLock?.release() } catch (_: Exception) {}
+        wifiLock = null
+        wakeLock = null
         nsd?.stop()
         nsd = null
         server?.stop()

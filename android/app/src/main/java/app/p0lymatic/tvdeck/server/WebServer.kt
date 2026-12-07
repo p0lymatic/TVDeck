@@ -138,7 +138,9 @@ class WebServer(
                         showWeather = if (body.has("showWeather")) body.optBoolean("showWeather") else null,
                         weatherCity = if (body.has("weatherCity")) body.optString("weatherCity") else null,
                         authRequired = if (body.has("authRequired")) body.optBoolean("authRequired") else null,
-                        autostartOnBoot = if (body.has("autostartOnBoot")) body.optBoolean("autostartOnBoot") else null
+                        autostartOnBoot = if (body.has("autostartOnBoot")) body.optBoolean("autostartOnBoot") else null,
+                        keepWifiAwake = if (body.has("keepWifiAwake")) body.optBoolean("keepWifiAwake") else null,
+                        watchdogLocalSend = if (body.has("watchdogLocalSend")) body.optBoolean("watchdogLocalSend") else null
                     )
                     jsonOk(updated.toJson())
                 }

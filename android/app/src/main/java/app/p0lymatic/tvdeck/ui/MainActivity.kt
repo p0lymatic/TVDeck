@@ -780,6 +780,26 @@ private fun SettingsScreen(
         }
         item {
             TvRowCard(
+                title = s.keepWifiAwake,
+                subtitle = if (prefs.keepWifiAwake) s.enabled else s.disabled,
+                actionLabel = if (prefs.keepWifiAwake) s.disabled else s.enabled
+            ) {
+                dm.updatePreferences(keepWifiAwake = !prefs.keepWifiAwake)
+                onRefresh()
+            }
+        }
+        item {
+            TvRowCard(
+                title = s.watchdogLocalSend,
+                subtitle = if (prefs.watchdogLocalSend) s.enabled else s.disabled,
+                actionLabel = if (prefs.watchdogLocalSend) s.disabled else s.enabled
+            ) {
+                dm.updatePreferences(watchdogLocalSend = !prefs.watchdogLocalSend)
+                onRefresh()
+            }
+        }
+        item {
+            TvRowCard(
                 title = "Local ADB (127.0.0.1:5555)",
                 subtitle = adbState.name,
                 actionLabel = s.reconnectAdb
