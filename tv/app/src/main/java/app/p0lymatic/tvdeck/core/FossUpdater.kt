@@ -31,6 +31,14 @@ class FossUpdater(private val context: Context) {
 
     private val specs = listOf(
         FossSpec(
+            id = "tvdeck",
+            name = "TVDeck",
+            packageName = "app.p0lymatic.tvdeck",
+            source = "github",
+            repo = "p0lymatic/TVDeck",
+            assetMatcher = { it.startsWith("tvdeck-tv-") && it.endsWith(".apk") }
+        ),
+        FossSpec(
             id = "flauncher",
             name = "FLauncher",
             packageName = "me.efesser.flauncher",
@@ -110,9 +118,7 @@ class FossUpdater(private val context: Context) {
             } else {
                 fetchGitHubLatest(spec.repo, spec.assetMatcher)
             }
-            val cleanLatest = normalizeVersion(tag)
-            val cleanInstalled = installedVer?.let { normalizeVersion(it) }
-            val updateAvail = installedVer == null || (cleanLatest.isNotEmpty() && cleanLatest != cleanInstalled)
+            val updateAvail = installedVer == null || (tag.isNotEmpty() && isNewerVersion(tag, installedVer))
             FossAppStatus(
                 id = spec.id,
                 name = spec.name,
@@ -207,5 +213,21 @@ class FossUpdater(private val context: Context) {
 
     private fun normalizeVersion(v: String): String {
         return v.trim().removePrefix("v").removeSuffix("s").trim()
+    }
+
+    private fun isNewerVersion(latestRaw: String, installedRaw: String): Boolean {
+        val latest = normalizeVersion(latestRaw).split(".", "-", "_").mapNotNull { it.toIntOrNull() }
+        val installed = normalizeVersion(installedRaw).split(".", "-", "_").mapNotNull { it.toIntOrNull() }
+        if (latest.isEmpty() || installed.isEmpty()) {
+            return normalizeVersion(latestRaw) != normalizeVersion(installedRaw)
+        }
+        val maxLen = maxOf(latest.size, installed.size)
+        for (i in 0 until maxLen) {
+            val l = latest.getOrElse(i) { 0 }
+            val c = installed.getOrElse(i) { 0 }
+            if (l > c) return true
+            if (l < c) return false
+        }
+        return false
     }
 }

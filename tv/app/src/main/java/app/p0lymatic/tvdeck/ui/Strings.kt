@@ -52,7 +52,9 @@ data class TvStrings(
     val disabled: String,
     val feelsLike: String,
     val keepWifiAwake: String,
-    val watchdogLocalSend: String
+    val watchdogLocalSend: String,
+    val updateAvailableBanner: String,
+    val checkUpdates: String
 )
 
 fun getTvStrings(lang: String): TvStrings = if (lang == "en") {
@@ -106,7 +108,9 @@ fun getTvStrings(lang: String): TvStrings = if (lang == "en") {
         disabled = "Off",
         feelsLike = "feels like",
         keepWifiAwake = "Keep Wi-Fi Awake",
-        watchdogLocalSend = "LocalSend Watchdog"
+        watchdogLocalSend = "LocalSend Watchdog",
+        updateAvailableBanner = "TVDeck update available:",
+        checkUpdates = "Check Updates"
     )
 } else {
     TvStrings(
@@ -159,7 +163,9 @@ fun getTvStrings(lang: String): TvStrings = if (lang == "en") {
         disabled = "Выкл",
         feelsLike = "ощущается",
         keepWifiAwake = "Не усыплять Wi-Fi",
-        watchdogLocalSend = "Автоподъём LocalSend"
+        watchdogLocalSend = "Автоподъём LocalSend",
+        updateAvailableBanner = "Доступно обновление TVDeck:",
+        checkUpdates = "Проверить обновления"
     )
 }
 

@@ -572,12 +572,23 @@ class DeviceManager(
 
     suspend fun updateFossApp(id: String): Pair<Boolean, String> {
         val spec = fossUpdater.getSpecById(id) ?: return false to "Unknown FOSS app: $id"
-        val url = spec.downloadUrl ?: return false to "No armeabi-v7a APK URL found for ${spec.name}"
+        val url = spec.downloadUrl ?: return false to "No compatible APK URL found for ${spec.name}"
         val tempFile = File(context.cacheDir, "foss_$id.apk")
         return try {
             val downloaded = fossUpdater.downloadApk(url, tempFile)
             if (!downloaded) {
                 false to "Downloaded APK is invalid"
+            } else if (id == "tvdeck") {
+                val remote = "/data/local/tmp/tvdeck_self.apk"
+                val pushed = FileInputStream(tempFile).use { inp -> adb.pushFile(inp, remote) }
+                if (!pushed) {
+                    false to "Failed to push self-update APK"
+                } else {
+                    adb.shell(
+                        "nohup sh -c 'sleep 1; pm install -r $remote && am start -n app.p0lymatic.tvdeck/.ui.MainActivity; rm -f $remote' >/dev/null 2>&1 &"
+                    )
+                    true to "Updating TVDeck..."
+                }
             } else {
                 installApkFile(tempFile)
             }

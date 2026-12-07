@@ -59,6 +59,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.core.graphics.drawable.toBitmap
+import app.p0lymatic.tvdeck.BuildConfig
 import app.p0lymatic.tvdeck.adb.AdbState
 import app.p0lymatic.tvdeck.core.AppContainer
 import app.p0lymatic.tvdeck.core.AppInfo
@@ -103,6 +104,7 @@ private fun TvDeckApp(dm: DeviceManager) {
     var prefs by remember { mutableStateOf(dm.getPreferences()) }
     var weather by remember { mutableStateOf<WeatherInfo?>(null) }
     var pinned by remember { mutableStateOf<List<PinnedAppItem>>(emptyList()) }
+    var selfUpdate by remember { mutableStateOf<FossAppStatus?>(null) }
     var message by remember { mutableStateOf<String?>(null) }
     val adbState by dm.adb.state.collectAsState()
 
@@ -117,6 +119,10 @@ private fun TvDeckApp(dm: DeviceManager) {
         status = dm.getSystemStatus()
         pinned = dm.getPinnedApps()
         weather = if (prefs.showWeather) dm.getWeather() else null
+    }
+
+    LaunchedEffect(Unit) {
+        selfUpdate = dm.fossUpdater.getSpecById("tvdeck")
     }
 
     LaunchedEffect(adbState) {
@@ -240,13 +246,14 @@ private fun TvDeckApp(dm: DeviceManager) {
                     status = status,
                     weather = weather,
                     pinned = pinned,
+                    selfUpdate = selfUpdate,
                     adbState = adbState,
                     onRefresh = { scope.launch { refreshAll() } },
                     onMsg = ::showMsg
                 )
                 TvSection.SYSTEM -> SystemScreen(dm, s, ::showMsg)
                 TvSection.APPS -> AppsScreen(dm, s, pinned, ::showMsg)
-                TvSection.SETTINGS -> SettingsScreen(dm, s, prefs, adbState, { scope.launch { refreshAll() } }, ::showMsg)
+                TvSection.SETTINGS -> SettingsScreen(dm, s, prefs, adbState, { scope.launch { refreshAll() } }, { selfUpdate = it }, ::showMsg)
             }
         }
     }
@@ -260,6 +267,7 @@ private fun OverviewScreen(
     status: SystemStatus?,
     weather: WeatherInfo?,
     pinned: List<PinnedAppItem>,
+    selfUpdate: FossAppStatus?,
     adbState: AdbState,
     onRefresh: () -> Unit,
     onMsg: (String) -> Unit
@@ -274,6 +282,19 @@ private fun OverviewScreen(
     val qr = remember(qrContent) { generateQrBitmap(qrContent, 200) }
 
     Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        if (selfUpdate?.updateAvailable == true && selfUpdate.downloadUrl != null) {
+            TvRowCard(
+                title = "${s.updateAvailableBanner} ${selfUpdate.latestVersion ?: ""}",
+                subtitle = "v${BuildConfig.VERSION_NAME} → ${selfUpdate.latestVersion ?: ""}",
+                actionLabel = s.update
+            ) {
+                scope.launch {
+                    onMsg("Downloading TVDeck...")
+                    val (_, msg) = dm.updateFossApp("tvdeck")
+                    onMsg(msg)
+                }
+            }
+        }
         // Greeting + Weather Banner
         if (prefs.showGreeting || prefs.showWeather) {
             Column(
@@ -660,6 +681,7 @@ private fun SettingsScreen(
     prefs: UserPreferences,
     adbState: AdbState,
     onRefresh: () -> Unit,
+    onSelfUpdateFound: (FossAppStatus?) -> Unit,
     onMsg: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
@@ -796,6 +818,23 @@ private fun SettingsScreen(
             ) {
                 dm.updatePreferences(watchdogLocalSend = !prefs.watchdogLocalSend)
                 onRefresh()
+            }
+        }
+        item {
+            TvRowCard(
+                title = "TVDeck v${BuildConfig.VERSION_NAME}",
+                subtitle = "github.com/p0lymatic/TVDeck",
+                actionLabel = s.checkUpdates
+            ) {
+                scope.launch {
+                    val info = dm.fossUpdater.getSpecById("tvdeck")
+                    onSelfUpdateFound(info)
+                    if (info?.updateAvailable == true) {
+                        onMsg("${s.updateAvailableBanner} ${info.latestVersion}")
+                    } else {
+                        onMsg("TVDeck v${BuildConfig.VERSION_NAME} (latest)")
+                    }
+                }
             }
         }
         item {
