@@ -21,12 +21,3 @@ cd ../tv && ./gradlew assembleRelease
 # 3. Build universal Companion APK
 cd ../companion && ./gradlew assembleRelease
 ```
-
-## GitHub Actions Release Signing (Optional)
-
-By default, releases fall back to debug signing so APKs install out of the box. To sign with your own release keystore, add these repository secrets:
-
-- `KEYSTORE_BASE64` — Base64-encoded `.jks` / `.keystore` file
-- `KEYSTORE_PASSWORD`
-- `KEY_ALIAS`
-- `KEY_PASSWORD`
