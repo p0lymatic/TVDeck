@@ -21,6 +21,7 @@ import kotlinx.coroutines.launch
 class WebServerService : Service() {
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var server: WebServer? = null
+    private var nsd: NsdAdvertiser? = null
 
     override fun onCreate() {
         super.onCreate()
@@ -37,8 +38,15 @@ class WebServerService : Service() {
         } catch (_: Exception) {
         }
 
+        nsd = NsdAdvertiser(this, dm).apply { start(port) }
+
         scope.launch {
             dm.adb.ensureConnected()
+        }
+        scope.launch {
+            dm.adb.state.collect {
+                dm.notifyRefresh("adb")
+            }
         }
     }
 
@@ -48,6 +56,8 @@ class WebServerService : Service() {
 
     override fun onDestroy() {
         isRunning = false
+        nsd?.stop()
+        nsd = null
         server?.stop()
         server = null
         scope.cancel()
@@ -82,7 +92,7 @@ class WebServerService : Service() {
             Notification.Builder(this)
         }
         return builder
-            .setContentTitle("TVDeck Web UI")
+            .setContentTitle("TVDeck Server")
             .setContentText(url)
             .setSmallIcon(R.drawable.ic_launcher)
             .setContentIntent(pi)
