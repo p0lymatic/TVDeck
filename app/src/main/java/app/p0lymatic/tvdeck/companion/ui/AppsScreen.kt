@@ -37,6 +37,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -55,7 +56,10 @@ import kotlinx.coroutines.launch
 @Composable
 fun AppsScreen(
     api: TvDeckApiClient,
+    apps: List<AppInfo>,
+    foss: List<FossAppStatus>,
     pinnedApps: List<PinnedAppItem>,
+    onRefreshApps: () -> Unit,
     onRefreshPinned: () -> Unit,
     s: CompanionStrings,
     onToast: (String) -> Unit
@@ -63,9 +67,7 @@ fun AppsScreen(
     val scope = rememberCoroutineScope()
     val context = LocalContext.current
 
-    var sub by remember { mutableStateOf(0) } // 0=Installed, 1=FOSS
-    var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
-    var foss by remember { mutableStateOf<List<FossAppStatus>>(emptyList()) }
+    var sub by remember { mutableIntStateOf(0) } // 0=Installed, 1=FOSS
     var filter by remember { mutableStateOf("user") }
     var query by remember { mutableStateOf("") }
     var uploadProgress by remember { mutableStateOf<Float?>(null) }
@@ -81,15 +83,14 @@ fun AppsScreen(
                     uploadProgress = pct
                 }
                 uploadProgress = null
-                runCatching { apps = api.getApps() }
+                onRefreshApps()
                 onToast(if (ok) "APK installed" else msg)
             }
         }
     }
 
     LaunchedEffect(Unit) {
-        runCatching { apps = api.getApps() }
-        runCatching { foss = api.getFoss() }
+        onRefreshApps()
     }
 
     Column(
@@ -98,7 +99,6 @@ fun AppsScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Sideload APK Expressive Card
         Surface(
             shape = MaterialTheme.shapes.large,
             color = MaterialTheme.colorScheme.secondaryContainer,
@@ -209,7 +209,7 @@ fun AppsScreen(
                             IconButton(onClick = {
                                 scope.launch {
                                     api.appAction(a.packageName, if (a.enabled) "disable" else "enable")
-                                    runCatching { apps = api.getApps() }
+                                    onRefreshApps()
                                 }
                             }) {
                                 Icon(Icons.Rounded.PowerSettingsNew, contentDescription = "Toggle")
@@ -218,7 +218,7 @@ fun AppsScreen(
                                 IconButton(onClick = {
                                     scope.launch {
                                         api.appAction(a.packageName, "uninstall")
-                                        runCatching { apps = api.getApps() }
+                                        onRefreshApps()
                                         onToast("Uninstalled ${a.label}")
                                     }
                                 }) {
@@ -253,7 +253,7 @@ fun AppsScreen(
                                         updatingId = f.id
                                         val (ok, msg) = api.updateFoss(f.id)
                                         updatingId = null
-                                        runCatching { foss = api.getFoss() }
+                                        onRefreshApps()
                                         onToast(if (ok) "${f.name} OK" else msg)
                                     }
                                 }

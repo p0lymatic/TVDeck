@@ -9,7 +9,6 @@ import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -51,9 +50,18 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import app.p0lymatic.tvdeck.companion.data.AppInfo
 import app.p0lymatic.tvdeck.companion.data.DeviceRepository
+import app.p0lymatic.tvdeck.companion.data.FossAppStatus
+import app.p0lymatic.tvdeck.companion.data.LauncherInfo
 import app.p0lymatic.tvdeck.companion.data.MdnsBrowser
+import app.p0lymatic.tvdeck.companion.data.NetworkStatus
 import app.p0lymatic.tvdeck.companion.data.PinnedAppItem
+import app.p0lymatic.tvdeck.companion.data.QolSettings
+import app.p0lymatic.tvdeck.companion.data.ServiceItem
 import app.p0lymatic.tvdeck.companion.data.SystemStatus
 import app.p0lymatic.tvdeck.companion.data.ThemeMode
 import app.p0lymatic.tvdeck.companion.data.TvDeckApiClient
@@ -69,6 +77,7 @@ import app.p0lymatic.tvdeck.companion.ui.getStrings
 import app.p0lymatic.tvdeck.companion.ui.theme.TVDeckCompanionTheme
 import com.journeyapps.barcodescanner.ScanContract
 import com.journeyapps.barcodescanner.ScanOptions
+import kotlinx.coroutines.CoroutineExceptionHandler
 import kotlinx.coroutines.launch
 
 enum class CompanionTab { OVERVIEW, REMOTE, SYSTEM, APPS }
@@ -145,8 +154,16 @@ private fun CompanionApp(
     onThemeChange: (ThemeMode) -> Unit,
     onVolumeHook: (Boolean, ((String) -> Unit)?) -> Unit
 ) {
-    val scope = rememberCoroutineScope()
     val snackbar = remember { SnackbarHostState() }
+    val baseScope = rememberCoroutineScope()
+    val safeHandler = remember {
+        CoroutineExceptionHandler { _, throwable ->
+            baseScope.launch {
+                runCatching { snackbar.showSnackbar(throwable.message ?: "Network error") }
+            }
+        }
+    }
+    val lifecycleOwner = LocalLifecycleOwner.current
 
     var tab by remember { mutableStateOf(initialTab) }
     LaunchedEffect(initialTab) { tab = initialTab }
@@ -156,23 +173,31 @@ private fun CompanionApp(
     val discovered by mdns.discovered.collectAsState()
     val wsConnected by ws.connected.collectAsState()
 
+    // Hoisted state cache for instant tab switching
     var status by remember { mutableStateOf<SystemStatus?>(null) }
     var prefs by remember { mutableStateOf<UserPreferences?>(null) }
     var weather by remember { mutableStateOf<WeatherInfo?>(null) }
     var pinned by remember { mutableStateOf<List<PinnedAppItem>>(emptyList()) }
+    var launchers by remember { mutableStateOf<List<LauncherInfo>>(emptyList()) }
+    var services by remember { mutableStateOf<List<ServiceItem>>(emptyList()) }
+    var network by remember { mutableStateOf<NetworkStatus?>(null) }
+    var qol by remember { mutableStateOf<QolSettings?>(null) }
+    var apps by remember { mutableStateOf<List<AppInfo>>(emptyList()) }
+    var foss by remember { mutableStateOf<List<FossAppStatus>>(emptyList()) }
+
     var showConnectSheet by remember { mutableStateOf(false) }
 
     val lang = prefs?.language ?: "ru"
     val s = remember(lang) { getStrings(lang) }
 
     fun toast(msg: String) {
-        scope.launch { snackbar.showSnackbar(msg) }
+        baseScope.launch(safeHandler) { snackbar.showSnackbar(msg) }
     }
 
-    fun refreshAll() {
+    fun refreshCore() {
         val dev = activeDevice ?: return
         api.device = dev
-        scope.launch {
+        baseScope.launch(safeHandler) {
             runCatching { status = api.getStatus() }
             runCatching {
                 val p = api.getPreferences()
@@ -180,6 +205,37 @@ private fun CompanionApp(
                 weather = if (p.showWeather) api.getWeather() else null
             }
             runCatching { pinned = api.getPinnedApps() }
+        }
+    }
+
+    fun refreshSystem() {
+        if (activeDevice == null) return
+        baseScope.launch(safeHandler) {
+            runCatching { launchers = api.getLaunchers() }
+            runCatching { services = api.getServices() }
+            runCatching { network = api.getNetwork() }
+            runCatching { qol = api.getQol() }
+        }
+    }
+
+    fun refreshApps() {
+        if (activeDevice == null) return
+        baseScope.launch(safeHandler) {
+            runCatching { apps = api.getApps() }
+            runCatching { foss = api.getFoss() }
+        }
+    }
+
+    DisposableEffect(lifecycleOwner) {
+        val obs = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                ws.ensureConnected()
+                refreshCore()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(obs)
+        onDispose {
+            lifecycleOwner.lifecycle.removeObserver(obs)
         }
     }
 
@@ -191,7 +247,6 @@ private fun CompanionApp(
         }
     }
 
-    // Auto-select first mDNS-discovered TV if none saved yet
     LaunchedEffect(discovered) {
         if (activeDevice == null && discovered.isNotEmpty()) {
             val first = discovered.first()
@@ -204,7 +259,9 @@ private fun CompanionApp(
         api.device = activeDevice
         if (activeDevice != null) {
             ws.connect()
-            refreshAll()
+            refreshCore()
+            refreshSystem()
+            refreshApps()
         } else {
             ws.close()
             status = null
@@ -214,7 +271,7 @@ private fun CompanionApp(
     LaunchedEffect(tab, activeDevice) {
         onVolumeHook(tab == CompanionTab.REMOTE && activeDevice != null) { keyCode ->
             if (!ws.sendKey(keyCode)) {
-                scope.launch { api.sendKey(keyCode) }
+                baseScope.launch(safeHandler) { runCatching { api.sendKey(keyCode) } }
             }
         }
     }
@@ -273,7 +330,12 @@ private fun CompanionApp(
                     }
                 },
                 actions = {
-                    IconButton(onClick = { refreshAll() }) {
+                    IconButton(onClick = {
+                        ws.ensureConnected()
+                        refreshCore()
+                        refreshSystem()
+                        refreshApps()
+                    }) {
                         Icon(Icons.Rounded.Refresh, contentDescription = "Refresh")
                     }
                 }
@@ -320,7 +382,7 @@ private fun CompanionApp(
                     s = s,
                     lang = lang,
                     onOpenConnect = { showConnectSheet = true },
-                    onRefresh = ::refreshAll,
+                    onRefresh = ::refreshCore,
                     onToast = ::toast
                 )
                 CompanionTab.REMOTE -> RemoteScreen(
@@ -334,16 +396,24 @@ private fun CompanionApp(
                 CompanionTab.SYSTEM -> SystemScreen(
                     api = api,
                     prefs = prefs,
+                    launchers = launchers,
+                    services = services,
+                    network = network,
+                    qol = qol,
+                    onRefreshSystem = ::refreshSystem,
                     themeMode = themeMode,
                     onThemeChange = onThemeChange,
-                    onRefreshPrefs = ::refreshAll,
+                    onRefreshPrefs = ::refreshCore,
                     s = s,
                     onToast = ::toast
                 )
                 CompanionTab.APPS -> AppsScreen(
                     api = api,
+                    apps = apps,
+                    foss = foss,
                     pinnedApps = pinned,
-                    onRefreshPinned = ::refreshAll,
+                    onRefreshApps = ::refreshApps,
+                    onRefreshPinned = ::refreshCore,
                     s = s,
                     onToast = ::toast
                 )

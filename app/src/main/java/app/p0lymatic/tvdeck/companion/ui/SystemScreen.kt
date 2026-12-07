@@ -48,6 +48,11 @@ import org.json.JSONObject
 fun SystemScreen(
     api: TvDeckApiClient,
     prefs: UserPreferences?,
+    launchers: List<LauncherInfo>,
+    services: List<ServiceItem>,
+    network: NetworkStatus?,
+    qol: QolSettings?,
+    onRefreshSystem: () -> Unit,
     themeMode: ThemeMode,
     onThemeChange: (ThemeMode) -> Unit,
     onRefreshPrefs: () -> Unit,
@@ -56,6 +61,10 @@ fun SystemScreen(
 ) {
     var sub by remember { mutableIntStateOf(0) }
     val tabs = listOf(s.launcher, s.services, s.network, s.settings)
+
+    LaunchedEffect(Unit) {
+        onRefreshSystem()
+    }
 
     Column(
         modifier = Modifier
@@ -76,19 +85,23 @@ fun SystemScreen(
         }
 
         when (sub) {
-            0 -> LaunchersSub(api, s, onToast)
-            1 -> ServicesSub(api, s, onToast)
-            2 -> NetworkSub(api, onToast)
-            else -> SettingsSub(api, prefs, themeMode, onThemeChange, onRefreshPrefs, s, onToast)
+            0 -> LaunchersSub(api, launchers, onRefreshSystem, s, onToast)
+            1 -> ServicesSub(api, services, onRefreshSystem, s, onToast)
+            2 -> NetworkSub(api, network, onRefreshSystem, onToast)
+            else -> SettingsSub(api, prefs, qol, onRefreshSystem, themeMode, onThemeChange, onRefreshPrefs, s, onToast)
         }
     }
 }
 
 @Composable
-private fun LaunchersSub(api: TvDeckApiClient, s: CompanionStrings, onToast: (String) -> Unit) {
+private fun LaunchersSub(
+    api: TvDeckApiClient,
+    items: List<LauncherInfo>,
+    onRefresh: () -> Unit,
+    s: CompanionStrings,
+    onToast: (String) -> Unit
+) {
     val scope = rememberCoroutineScope()
-    var items by remember { mutableStateOf<List<LauncherInfo>>(emptyList()) }
-    LaunchedEffect(Unit) { runCatching { items = api.getLaunchers() } }
 
     LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         items(items) { l ->
@@ -111,7 +124,7 @@ private fun LaunchersSub(api: TvDeckApiClient, s: CompanionStrings, onToast: (St
                         onClick = {
                             scope.launch {
                                 val (ok, msg) = api.selectLauncher(l.id)
-                                runCatching { items = api.getLaunchers() }
+                                onRefresh()
                                 onToast(if (ok) l.label else msg)
                             }
                         }
@@ -125,24 +138,29 @@ private fun LaunchersSub(api: TvDeckApiClient, s: CompanionStrings, onToast: (St
 }
 
 @Composable
-private fun ServicesSub(api: TvDeckApiClient, s: CompanionStrings, onToast: (String) -> Unit) {
+private fun ServicesSub(
+    api: TvDeckApiClient,
+    allServices: List<ServiceItem>,
+    onRefresh: () -> Unit,
+    s: CompanionStrings,
+    onToast: (String) -> Unit
+) {
     val scope = rememberCoroutineScope()
-    var items by remember { mutableStateOf<List<ServiceItem>>(emptyList()) }
-    LaunchedEffect(Unit) { runCatching { items = api.getServices().filter { it.installed } } }
+    val items = remember(allServices) { allServices.filter { it.installed } }
 
     Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
         Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             FilledTonalButton(onClick = {
                 scope.launch {
                     api.applyPreset("clean")
-                    runCatching { items = api.getServices().filter { it.installed } }
+                    onRefresh()
                     onToast(s.cleanPreset)
                 }
             }) { Text(s.cleanPreset) }
             FilledTonalButton(onClick = {
                 scope.launch {
                     api.applyPreset("restore_stock")
-                    runCatching { items = api.getServices().filter { it.installed } }
+                    onRefresh()
                     onToast(s.restoreStock)
                 }
             }) { Text(s.restoreStock) }
@@ -168,7 +186,7 @@ private fun ServicesSub(api: TvDeckApiClient, s: CompanionStrings, onToast: (Str
                             onCheckedChange = { next ->
                                 scope.launch {
                                     api.toggleService(svc.packageName, next)
-                                    runCatching { items = api.getServices().filter { it.installed } }
+                                    onRefresh()
                                 }
                             }
                         )
@@ -180,17 +198,14 @@ private fun ServicesSub(api: TvDeckApiClient, s: CompanionStrings, onToast: (Str
 }
 
 @Composable
-private fun NetworkSub(api: TvDeckApiClient, onToast: (String) -> Unit) {
+private fun NetworkSub(
+    api: TvDeckApiClient,
+    net: NetworkStatus?,
+    onRefresh: () -> Unit,
+    onToast: (String) -> Unit
+) {
     val scope = rememberCoroutineScope()
-    var net by remember { mutableStateOf<NetworkStatus?>(null) }
-    var customHost by remember { mutableStateOf("") }
-
-    LaunchedEffect(Unit) {
-        runCatching {
-            net = api.getNetwork()
-            customHost = net?.privateDnsHost ?: ""
-        }
-    }
+    var customHost by remember(net?.privateDnsHost) { mutableStateOf(net?.privateDnsHost ?: "") }
 
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -210,21 +225,21 @@ private fun NetworkSub(api: TvDeckApiClient, onToast: (String) -> Unit) {
                     FilledTonalButton(onClick = {
                         scope.launch {
                             api.setDns("off")
-                            net = api.getNetwork()
+                            onRefresh()
                             onToast("DNS: Off")
                         }
                     }) { Text("Off") }
                     FilledTonalButton(onClick = {
                         scope.launch {
                             api.setDns("hostname", "dns.adguard-dns.com")
-                            net = api.getNetwork()
+                            onRefresh()
                             onToast("DNS: AdGuard")
                         }
                     }) { Text("AdGuard") }
                     FilledTonalButton(onClick = {
                         scope.launch {
                             api.setDns("hostname", "base.dns.mullvad.net")
-                            net = api.getNetwork()
+                            onRefresh()
                             onToast("DNS: Mullvad")
                         }
                     }) { Text("Mullvad") }
@@ -241,7 +256,7 @@ private fun NetworkSub(api: TvDeckApiClient, onToast: (String) -> Unit) {
                     Button(onClick = {
                         scope.launch {
                             api.setDns("hostname", customHost)
-                            net = api.getNetwork()
+                            onRefresh()
                             onToast("DNS updated")
                         }
                     }) { Text("OK") }
@@ -271,13 +286,13 @@ private fun NetworkSub(api: TvDeckApiClient, onToast: (String) -> Unit) {
                     FilledTonalButton(onClick = {
                         scope.launch {
                             api.networkAppAction("flclash", "launch")
-                            net = api.getNetwork()
+                            onRefresh()
                         }
                     }) { Text("Open") }
                     FilledTonalButton(onClick = {
                         scope.launch {
                             api.networkAppAction("flclash", "stop")
-                            net = api.getNetwork()
+                            onRefresh()
                         }
                     }) { Text("Stop") }
                 }
@@ -300,7 +315,7 @@ private fun NetworkSub(api: TvDeckApiClient, onToast: (String) -> Unit) {
                     FilledTonalButton(onClick = {
                         scope.launch {
                             api.networkAppAction("localsend", "launch_bg")
-                            net = api.getNetwork()
+                            onRefresh()
                             onToast("LocalSend BG")
                         }
                     }) { Text("Launch BG") }
@@ -308,7 +323,7 @@ private fun NetworkSub(api: TvDeckApiClient, onToast: (String) -> Unit) {
                         scope.launch {
                             val act = if (net?.localSendWhitelisted == true) "whitelist_off" else "whitelist_on"
                             api.networkAppAction("localsend", act)
-                            net = api.getNetwork()
+                            onRefresh()
                         }
                     }) { Text(if (net?.localSendWhitelisted == true) "Doze: ON" else "Doze: OFF") }
                 }
@@ -321,6 +336,8 @@ private fun NetworkSub(api: TvDeckApiClient, onToast: (String) -> Unit) {
 private fun SettingsSub(
     api: TvDeckApiClient,
     prefs: UserPreferences?,
+    qol: QolSettings?,
+    onRefreshSystem: () -> Unit,
     themeMode: ThemeMode,
     onThemeChange: (ThemeMode) -> Unit,
     onRefreshPrefs: () -> Unit,
@@ -328,10 +345,7 @@ private fun SettingsSub(
     onToast: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
-    var qol by remember { mutableStateOf<QolSettings?>(null) }
     var city by remember(prefs?.weatherCity) { mutableStateOf(prefs?.weatherCity ?: "") }
-
-    LaunchedEffect(Unit) { runCatching { qol = api.getQol() } }
 
     Column(
         modifier = Modifier.verticalScroll(rememberScrollState()),
@@ -370,7 +384,7 @@ private fun SettingsSub(
                         FilledTonalButton(
                             onClick = {
                                 scope.launch {
-                                    api.updatePreferences(JSONObject().put("language", l))
+                                    runCatching { api.updatePreferences(JSONObject().put("language", l)) }
                                     onRefreshPrefs()
                                 }
                             },
@@ -388,7 +402,7 @@ private fun SettingsSub(
                         checked = prefs?.showGreeting ?: true,
                         onCheckedChange = { v ->
                             scope.launch {
-                                api.updatePreferences(JSONObject().put("showGreeting", v))
+                                runCatching { api.updatePreferences(JSONObject().put("showGreeting", v)) }
                                 onRefreshPrefs()
                             }
                         }
@@ -404,7 +418,7 @@ private fun SettingsSub(
                         checked = prefs?.showWeather ?: true,
                         onCheckedChange = { v ->
                             scope.launch {
-                                api.updatePreferences(JSONObject().put("showWeather", v))
+                                runCatching { api.updatePreferences(JSONObject().put("showWeather", v)) }
                                 onRefreshPrefs()
                             }
                         }
@@ -421,7 +435,7 @@ private fun SettingsSub(
                     Spacer(Modifier.width(8.dp))
                     Button(onClick = {
                         scope.launch {
-                            api.updatePreferences(JSONObject().put("weatherCity", city))
+                            runCatching { api.updatePreferences(JSONObject().put("weatherCity", city)) }
                             onRefreshPrefs()
                             onToast("City saved")
                         }
@@ -442,7 +456,7 @@ private fun SettingsSub(
                         FilledTonalButton(onClick = {
                             scope.launch {
                                 api.setAnimations(scale)
-                                qol = api.getQol()
+                                onRefreshSystem()
                                 onToast("${scale}x")
                             }
                         }) { Text("${scale}x") }
