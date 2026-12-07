@@ -8,8 +8,8 @@ import androidx.compose.animation.core.spring
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.gestures.detectDragGestures
-import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -27,7 +27,6 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.automirrored.rounded.Backspace
@@ -85,6 +84,7 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.IntOffset
@@ -95,6 +95,7 @@ import app.p0lymatic.tvdeck.companion.data.TvDeckApiClient
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.roundToInt
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -121,12 +122,12 @@ fun RemoteScreen(
     fun sendKey(keyCode: String) {
         haptics.performHapticFeedback(HapticFeedbackType.TextHandleMove)
         if (!ws.sendKey(keyCode)) {
-            scope.launch { api.sendKey(keyCode) }
+            scope.launch { runCatching { api.sendKey(keyCode) } }
         }
         if (showScreenPeek) {
             scope.launch {
-                delay(320)
-                screenBmp = api.fetchScreenshot()
+                delay(250)
+                runCatching { screenBmp = api.fetchScreenshot() }
             }
         }
     }
@@ -134,22 +135,21 @@ fun RemoteScreen(
     fun sendTextImmediate(text: String) {
         if (text.isEmpty()) return
         if (!ws.sendText(text)) {
-            scope.launch { api.sendText(text) }
+            scope.launch { runCatching { api.sendText(text) } }
         }
     }
 
     LaunchedEffect(showScreenPeek) {
         if (showScreenPeek) {
-            screenBmp = api.fetchScreenshot()
+            runCatching { screenBmp = api.fetchScreenshot() }
         }
     }
 
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .verticalScroll(rememberScrollState())
             .padding(horizontal = 16.dp, vertical = 8.dp),
-        verticalArrangement = Arrangement.spacedBy(14.dp),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
         horizontalAlignment = Alignment.CenterHorizontally
     ) {
         // Top Mode + Peek + Keyboard + Power row
@@ -204,21 +204,21 @@ fun RemoteScreen(
                             text = { Text(s.sleep) },
                             onClick = {
                                 showPowerMenu = false
-                                if (!ws.sendPower("sleep")) scope.launch { api.power("sleep") }
+                                if (!ws.sendPower("sleep")) scope.launch { runCatching { api.power("sleep") } }
                             }
                         )
                         DropdownMenuItem(
                             text = { Text(s.wake) },
                             onClick = {
                                 showPowerMenu = false
-                                if (!ws.sendPower("wake")) scope.launch { api.power("wake") }
+                                if (!ws.sendPower("wake")) scope.launch { runCatching { api.power("wake") } }
                             }
                         )
                         DropdownMenuItem(
                             text = { Text(s.reboot, color = MaterialTheme.colorScheme.error) },
                             onClick = {
                                 showPowerMenu = false
-                                if (!ws.sendPower("reboot")) scope.launch { api.power("reboot") }
+                                if (!ws.sendPower("reboot")) scope.launch { runCatching { api.power("reboot") } }
                                 onToast("Rebooting...")
                             }
                         )
@@ -253,7 +253,7 @@ fun RemoteScreen(
                         }
                     }
                     FilledTonalIconButton(
-                        onClick = { scope.launch { screenBmp = api.fetchScreenshot() } },
+                        onClick = { scope.launch { runCatching { screenBmp = api.fetchScreenshot() } } },
                         modifier = Modifier
                             .align(Alignment.TopEnd)
                             .padding(8.dp)
@@ -265,19 +265,27 @@ fun RemoteScreen(
             }
         }
 
-        // Main Google TV-Style Swipepad OR D-Pad
-        if (useSwipepad) {
-            GoogleTvSwipepad(
-                hint = s.swipeHint,
-                onDirection = { dir -> sendKey(dir) },
-                onTapCenter = { sendKey("KEYCODE_DPAD_CENTER") },
-                onLongPressMenu = {
-                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
-                    sendKey("KEYCODE_MENU")
-                }
-            )
-        } else {
-            ExpressiveDpad(onKey = ::sendKey)
+        // Main Google TV-Style Swipepad OR D-Pad — occupies remaining height with zero scroll conflict
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .weight(1f),
+            contentAlignment = Alignment.Center
+        ) {
+            if (useSwipepad) {
+                GoogleTvSwipepad(
+                    hint = s.swipeHint,
+                    onDirection = { dir -> sendKey(dir) },
+                    onTapCenter = { sendKey("KEYCODE_DPAD_CENTER") },
+                    onLongPressMenu = {
+                        haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                        sendKey("KEYCODE_MENU")
+                    },
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                ExpressiveDpad(onKey = ::sendKey)
+            }
         }
 
         // Primary Navigation Row: Back / Home / Mute
@@ -314,21 +322,21 @@ fun RemoteScreen(
         ) {
             FilledTonalIconButton(
                 onClick = { sendKey("KEYCODE_VOLUME_DOWN") },
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).height(50.dp),
                 shape = CircleShape
             ) {
                 Icon(Icons.AutoMirrored.Rounded.VolumeDown, contentDescription = "Vol -")
             }
             FilledTonalIconButton(
                 onClick = { sendKey("KEYCODE_MEDIA_REWIND") },
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).height(50.dp),
                 shape = CircleShape
             ) {
                 Icon(Icons.Rounded.FastRewind, contentDescription = "Rewind")
             }
             FilledTonalIconButton(
                 onClick = { sendKey("KEYCODE_MEDIA_PLAY_PAUSE") },
-                modifier = Modifier.weight(1.2f).height(52.dp),
+                modifier = Modifier.weight(1.2f).height(50.dp),
                 shape = CircleShape,
                 colors = IconButtonDefaults.filledTonalIconButtonColors(
                     containerColor = MaterialTheme.colorScheme.secondaryContainer
@@ -338,14 +346,14 @@ fun RemoteScreen(
             }
             FilledTonalIconButton(
                 onClick = { sendKey("KEYCODE_MEDIA_FAST_FORWARD") },
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).height(50.dp),
                 shape = CircleShape
             ) {
                 Icon(Icons.Rounded.FastForward, contentDescription = "Forward")
             }
             FilledTonalIconButton(
                 onClick = { sendKey("KEYCODE_VOLUME_UP") },
-                modifier = Modifier.weight(1f).height(52.dp),
+                modifier = Modifier.weight(1f).height(50.dp),
                 shape = CircleShape
             ) {
                 Icon(Icons.AutoMirrored.Rounded.VolumeUp, contentDescription = "Vol +")
@@ -368,13 +376,13 @@ fun RemoteScreen(
                             .clip(CircleShape)
                             .clickable {
                                 scope.launch {
-                                    api.appAction(app.packageName, "launch")
-                                    onToast(app.label)
+                                    val (ok, msg) = api.appAction(app.packageName, "launch")
+                                    onToast(if (ok) app.label else msg)
                                 }
                             }
                     ) {
                         Row(
-                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 9.dp),
                             verticalAlignment = Alignment.CenterVertically,
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
@@ -470,10 +478,15 @@ private fun GoogleTvSwipepad(
     hint: String,
     onDirection: (String) -> Unit,
     onTapCenter: () -> Unit,
-    onLongPressMenu: () -> Unit
+    onLongPressMenu: () -> Unit,
+    modifier: Modifier = Modifier
 ) {
-    var rawDx by remember { mutableFloatStateOf(0f) }
-    var rawDy by remember { mutableFloatStateOf(0f) }
+    val density = LocalDensity.current
+    val tapSlopPx = with(density) { 14.dp.toPx() }
+    val firstThresholdPx = with(density) { 44.dp.toPx() }
+    val repeatThresholdPx = with(density) { 52.dp.toPx() }
+    val maxPuckOffsetPx = with(density) { 28.dp.toPx() }
+
     var puckTargetX by remember { mutableFloatStateOf(0f) }
     var puckTargetY by remember { mutableFloatStateOf(0f) }
 
@@ -488,58 +501,72 @@ private fun GoogleTvSwipepad(
         label = "puckY"
     )
 
-    val threshold = 76f
-
     Surface(
         shape = RoundedCornerShape(36.dp),
         color = MaterialTheme.colorScheme.surfaceContainerHigh,
         tonalElevation = 2.dp,
-        modifier = Modifier
-            .fillMaxWidth()
-            .height(280.dp)
+        modifier = modifier
             .clip(RoundedCornerShape(36.dp))
             .pointerInput(Unit) {
-                detectTapGestures(
-                    onTap = { onTapCenter() },
-                    onLongPress = { onLongPressMenu() }
-                )
-            }
-            .pointerInput(Unit) {
-                detectDragGestures(
-                    onDragEnd = {
-                        rawDx = 0f
-                        rawDy = 0f
-                        puckTargetX = 0f
-                        puckTargetY = 0f
-                    },
-                    onDragCancel = {
-                        rawDx = 0f
-                        rawDy = 0f
-                        puckTargetX = 0f
-                        puckTargetY = 0f
-                    },
-                    onDrag = { change, dragAmount ->
-                        change.consume()
-                        rawDx += dragAmount.x
-                        rawDy += dragAmount.y
-                        puckTargetX = (rawDx * 0.4f).coerceIn(-48f, 48f)
-                        puckTargetY = (rawDy * 0.4f).coerceIn(-48f, 48f)
+                awaitEachGesture {
+                    val down = awaitFirstDown(requireUnconsumed = false)
+                    val downTime = System.currentTimeMillis()
+                    var totalDx = 0f
+                    var totalDy = 0f
+                    var stepDx = 0f
+                    var stepDy = 0f
+                    var isDragging = false
+                    var firedCount = 0
+                    var lastFireTime = 0L
 
-                        if (abs(rawDx) >= threshold || abs(rawDy) >= threshold) {
-                            if (abs(rawDx) > abs(rawDy)) {
-                                onDirection(if (rawDx > 0) "KEYCODE_DPAD_RIGHT" else "KEYCODE_DPAD_LEFT")
-                            } else {
-                                onDirection(if (rawDy > 0) "KEYCODE_DPAD_DOWN" else "KEYCODE_DPAD_UP")
+                    while (true) {
+                        val event = awaitPointerEvent()
+                        val change = event.changes.firstOrNull { it.id == down.id } ?: event.changes.firstOrNull() ?: break
+                        if (!change.pressed) {
+                            change.consume()
+                            val heldMs = System.currentTimeMillis() - downTime
+                            if (!isDragging) {
+                                if (heldMs >= 420L) onLongPressMenu() else onTapCenter()
                             }
-                            rawDx = 0f
-                            rawDy = 0f
+                            puckTargetX = 0f
+                            puckTargetY = 0f
+                            break
+                        }
+
+                        val delta = change.position - change.previousPosition
+                        change.consume()
+                        totalDx += delta.x
+                        totalDy += delta.y
+                        stepDx += delta.x
+                        stepDy += delta.y
+
+                        if (!isDragging && hypot(totalDx, totalDy) > tapSlopPx) {
+                            isDragging = true
+                        }
+
+                        if (isDragging) {
+                            puckTargetX = (stepDx * 0.45f).coerceIn(-maxPuckOffsetPx, maxPuckOffsetPx)
+                            puckTargetY = (stepDy * 0.45f).coerceIn(-maxPuckOffsetPx, maxPuckOffsetPx)
+
+                            val threshold = if (firedCount == 0) firstThresholdPx else repeatThresholdPx
+                            val now = System.currentTimeMillis()
+                            if ((abs(stepDx) >= threshold || abs(stepDy) >= threshold) && (now - lastFireTime >= 110L)) {
+                                if (abs(stepDx) > abs(stepDy)) {
+                                    onDirection(if (stepDx > 0) "KEYCODE_DPAD_RIGHT" else "KEYCODE_DPAD_LEFT")
+                                } else {
+                                    onDirection(if (stepDy > 0) "KEYCODE_DPAD_DOWN" else "KEYCODE_DPAD_UP")
+                                }
+                                stepDx = 0f
+                                stepDy = 0f
+                                firedCount++
+                                lastFireTime = now
+                            }
                         }
                     }
-                )
+                }
             }
     ) {
         Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            // Subtle directional dots
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -573,13 +600,12 @@ private fun GoogleTvSwipepad(
                     .background(MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.35f))
             )
 
-            // Spring-animated Center Puck
             Surface(
                 shape = CircleShape,
                 color = MaterialTheme.colorScheme.primaryContainer,
                 modifier = Modifier
                     .offset { IntOffset(animX.roundToInt(), animY.roundToInt()) }
-                    .size(54.dp)
+                    .size(56.dp)
             ) {
                 Box(contentAlignment = Alignment.Center) {
                     Text(
@@ -597,7 +623,7 @@ private fun GoogleTvSwipepad(
                 color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.65f),
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
-                    .padding(bottom = 32.dp)
+                    .padding(bottom = 30.dp)
             )
         }
     }
@@ -668,7 +694,7 @@ private fun ExpressivePillButton(
         shape = CircleShape,
         color = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerHigh,
         modifier = modifier
-            .height(54.dp)
+            .height(52.dp)
             .clip(CircleShape)
             .clickable(onClick = onClick)
     ) {
