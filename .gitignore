@@ -1,0 +1,20 @@
+# Gradle / Android
+.gradle/
+build/
+**/build/
+local.properties
+*.iml
+*.apk
+*.aab
+*.ap_
+*.dex
+.idea/
+
+# Web
+web/node_modules/
+web/dist/
+android/app/src/main/assets/web/
+
+# OS
+.DS_Store
+Thumbs.db
