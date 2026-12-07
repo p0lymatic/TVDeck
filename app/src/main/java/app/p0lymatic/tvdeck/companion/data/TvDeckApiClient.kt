@@ -5,9 +5,15 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.net.Uri
 import android.provider.OpenableColumns
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -23,8 +29,8 @@ import java.util.concurrent.TimeUnit
 
 class TvDeckApiClient {
     private val http = OkHttpClient.Builder()
-        .connectTimeout(5, TimeUnit.SECONDS)
-        .readTimeout(20, TimeUnit.SECONDS)
+        .connectTimeout(3, TimeUnit.SECONDS)
+        .readTimeout(12, TimeUnit.SECONDS)
         .writeTimeout(120, TimeUnit.SECONDS)
         .build()
 
@@ -55,14 +61,20 @@ class TvDeckApiClient {
 
     private suspend fun postJson(path: String, payload: JSONObject = JSONObject()): Pair<Boolean, String> =
         withContext(Dispatchers.IO) {
-            val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
-            http.newCall(reqBuilder(path).post(body).build()).execute().use { resp ->
-                if (resp.code == 401) throw SecurityException("UNAUTHORIZED")
-                val text = resp.body?.string() ?: "{}"
-                val obj = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
-                val ok = obj.optBoolean("ok", resp.isSuccessful)
-                val msg = obj.optString("message", obj.optString("error", if (ok) "OK" else "Error"))
-                ok to msg
+            try {
+                val body = payload.toString().toRequestBody("application/json; charset=utf-8".toMediaType())
+                http.newCall(reqBuilder(path).post(body).build()).execute().use { resp ->
+                    if (resp.code == 401) return@withContext false to "UNAUTHORIZED"
+                    val text = resp.body?.string() ?: "{}"
+                    val obj = try { JSONObject(text) } catch (_: Exception) { JSONObject() }
+                    val ok = obj.optBoolean("ok", resp.isSuccessful)
+                    val msg = obj.optString("message", obj.optString("error", if (ok) "OK" else "Error"))
+                    ok to msg
+                }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                false to (t.message ?: "Network error")
             }
         }
 
@@ -264,7 +276,7 @@ class TvDeckApiClient {
                 val bytes = resp.body?.bytes() ?: return@withContext null
                 BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
             }
-        } catch (_: Exception) {
+        } catch (_: Throwable) {
             null
         }
     }
@@ -274,34 +286,40 @@ class TvDeckApiClient {
         uri: Uri,
         onProgress: (Float) -> Unit
     ): Pair<Boolean, String> = withContext(Dispatchers.IO) {
-        var totalSize = -1L
-        resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
-            if (c.moveToFirst()) totalSize = c.getLong(0)
-        }
-        val body = object : RequestBody() {
-            override fun contentType() = "application/octet-stream".toMediaType()
-            override fun contentLength(): Long = totalSize
-            override fun writeTo(sink: BufferedSink) {
-                resolver.openInputStream(uri)?.use { inp ->
-                    val buf = ByteArray(65536)
-                    var sent = 0L
-                    while (true) {
-                        val n = inp.read(buf)
-                        if (n <= 0) break
-                        sink.write(buf, 0, n)
-                        sent += n
-                        if (totalSize > 0) {
-                            onProgress((sent.toFloat() / totalSize).coerceIn(0f, 1f))
+        try {
+            var totalSize = -1L
+            resolver.query(uri, arrayOf(OpenableColumns.SIZE), null, null, null)?.use { c ->
+                if (c.moveToFirst()) totalSize = c.getLong(0)
+            }
+            val body = object : RequestBody() {
+                override fun contentType() = "application/octet-stream".toMediaType()
+                override fun contentLength(): Long = totalSize
+                override fun writeTo(sink: BufferedSink) {
+                    resolver.openInputStream(uri)?.use { inp ->
+                        val buf = ByteArray(65536)
+                        var sent = 0L
+                        while (true) {
+                            val n = inp.read(buf)
+                            if (n <= 0) break
+                            sink.write(buf, 0, n)
+                            sent += n
+                            if (totalSize > 0) {
+                                onProgress((sent.toFloat() / totalSize).coerceIn(0f, 1f))
+                            }
                         }
                     }
                 }
             }
-        }
-        http.newCall(reqBuilder("/api/v1/apps/install").post(body).build()).execute().use { resp ->
-            val obj = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
-            val ok = obj.optBoolean("ok", resp.isSuccessful)
-            val msg = obj.optString("message", if (ok) "Installed" else "Install failed")
-            ok to msg
+            http.newCall(reqBuilder("/api/v1/apps/install").post(body).build()).execute().use { resp ->
+                val obj = try { JSONObject(resp.body?.string() ?: "{}") } catch (_: Exception) { JSONObject() }
+                val ok = obj.optBoolean("ok", resp.isSuccessful)
+                val msg = obj.optString("message", if (ok) "Installed" else "Install failed")
+                ok to msg
+            }
+        } catch (ce: CancellationException) {
+            throw ce
+        } catch (t: Throwable) {
+            false to (t.message ?: "Upload failed")
         }
     }
 
@@ -312,45 +330,96 @@ class RemoteWebSocketClient(
     private val http: OkHttpClient,
     private val deviceProvider: () -> TvDevice?
 ) {
+    private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var ws: WebSocket? = null
+    private var reconnectJob: Job? = null
+    private var retryDelayMs = 2000L
+
+    @Volatile
+    private var shouldBeConnected = false
+
     private val _connected = MutableStateFlow(false)
     val connected: StateFlow<Boolean> = _connected
 
     fun connect() {
+        shouldBeConnected = true
+        retryDelayMs = 2000L
+        reconnectJob?.cancel()
+        openSocket()
+    }
+
+    fun ensureConnected() {
+        if (!_connected.value && deviceProvider() != null) {
+            connect()
+        }
+    }
+
+    private fun openSocket() {
         val d = deviceProvider() ?: return
         ws?.close(1000, "reconnect")
         val tokenQs = if (d.token.isNotEmpty()) "?token=${d.token}" else ""
         val req = Request.Builder().url("ws://${d.host}:${d.port}/ws/remote$tokenQs").build()
         ws = http.newWebSocket(req, object : WebSocketListener() {
             override fun onOpen(webSocket: WebSocket, response: Response) {
+                retryDelayMs = 2000L
                 _connected.value = true
             }
+
             override fun onClosed(webSocket: WebSocket, code: Int, reason: String) {
                 _connected.value = false
+                scheduleReconnect()
             }
+
             override fun onFailure(webSocket: WebSocket, t: Throwable, response: Response?) {
                 _connected.value = false
+                scheduleReconnect()
             }
         })
     }
 
+    private fun scheduleReconnect() {
+        if (!shouldBeConnected || deviceProvider() == null) return
+        if (reconnectJob?.isActive == true) return
+        reconnectJob = scope.launch {
+            delay(retryDelayMs)
+            retryDelayMs = (retryDelayMs * 2).coerceAtMost(10000L)
+            if (shouldBeConnected && !_connected.value) {
+                openSocket()
+            }
+        }
+    }
+
     fun sendKey(keyCode: String): Boolean {
         val s = ws ?: return false
-        return s.send(JSONObject().put("type", "key").put("keyCode", keyCode).toString())
+        return try {
+            s.send(JSONObject().put("type", "key").put("keyCode", keyCode).toString())
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun sendText(text: String): Boolean {
         val s = ws ?: return false
-        return s.send(JSONObject().put("type", "text").put("text", text).toString())
+        return try {
+            s.send(JSONObject().put("type", "text").put("text", text).toString())
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun sendPower(action: String): Boolean {
         val s = ws ?: return false
-        return s.send(JSONObject().put("type", "power").put("action", action).toString())
+        return try {
+            s.send(JSONObject().put("type", "power").put("action", action).toString())
+        } catch (_: Throwable) {
+            false
+        }
     }
 
     fun close() {
-        ws?.close(1000, "closed")
+        shouldBeConnected = false
+        reconnectJob?.cancel()
+        try { ws?.close(1000, "closed") } catch (_: Throwable) {}
         ws = null
         _connected.value = false
     }
