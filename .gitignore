@@ -13,7 +13,7 @@ local.properties
 # Web
 web/node_modules/
 web/dist/
-android/app/src/main/assets/web/
+tv/app/src/main/assets/web/
 
 # OS
 .DS_Store
