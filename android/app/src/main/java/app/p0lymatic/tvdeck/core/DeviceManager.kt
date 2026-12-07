@@ -7,9 +7,10 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
-import app.p0lymatic.tvdeck.adb.AdbState
+import app.p0lymatic.tvdeck.BuildConfig
 import app.p0lymatic.tvdeck.adb.LocalAdbClient
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -17,12 +18,16 @@ import java.io.File
 import java.io.FileInputStream
 import java.net.Inet4Address
 import java.net.NetworkInterface
+import java.security.SecureRandom
+import java.util.UUID
 
 class DeviceManager(
     private val context: Context,
     val adb: LocalAdbClient
 ) {
     val fossUpdater = FossUpdater(context)
+    val weatherClient = WeatherClient()
+    val events = MutableSharedFlow<String>(extraBufferCapacity = 32)
     private val prefs = context.getSharedPreferences("tvdeck_prefs", Context.MODE_PRIVATE)
 
     data class CuratedServiceSpec(
@@ -54,15 +59,161 @@ class DeviceManager(
         CuratedServiceSpec("com.google.android.youtube.tv", "YouTube (Stock)", "Streaming", "Official YouTube TV app")
     )
 
-    private val cleanPresetExcluded = setOf(
-        "com.google.android.youtube.tv"
+    private val cleanPresetExcluded = setOf("com.google.android.youtube.tv")
+
+    private val defaultPinnedPackages = listOf(
+        "org.smarttube.stable",
+        "com.vk.tv",
+        "com.follow.clash",
+        "org.localsend.localsend_app"
     )
 
+    fun notifyRefresh(reason: String = "refresh") {
+        events.tryEmit(reason)
+    }
+
+    fun getDeviceId(): String {
+        val existing = prefs.getString("device_id", null)
+        if (!existing.isNullOrEmpty()) return existing
+        val created = UUID.randomUUID().toString()
+        prefs.edit().putString("device_id", created).apply()
+        return created
+    }
+
+    fun getApiToken(): String {
+        val existing = prefs.getString("api_token", null)
+        if (!existing.isNullOrEmpty()) return existing
+        return regenerateApiToken()
+    }
+
+    fun regenerateApiToken(): String {
+        val bytes = ByteArray(16)
+        SecureRandom().nextBytes(bytes)
+        val token = bytes.joinToString("") { "%02x".format(it) }
+        prefs.edit().putString("api_token", token).apply()
+        notifyRefresh("preferences")
+        return token
+    }
+
     fun getWebPort(): Int = prefs.getInt("web_port", 8888)
-    fun setWebPort(port: Int) = prefs.edit().putInt("web_port", port).apply()
+    fun setWebPort(port: Int) {
+        prefs.edit().putInt("web_port", port).apply()
+        notifyRefresh("preferences")
+    }
 
     fun isAutostartOnBoot(): Boolean = prefs.getBoolean("autostart_boot", true)
-    fun setAutostartOnBoot(enabled: Boolean) = prefs.edit().putBoolean("autostart_boot", enabled).apply()
+    fun setAutostartOnBoot(enabled: Boolean) {
+        prefs.edit().putBoolean("autostart_boot", enabled).apply()
+        notifyRefresh("preferences")
+    }
+
+    fun getPreferences(): UserPreferences {
+        return UserPreferences(
+            language = prefs.getString("language", "ru") ?: "ru",
+            showGreeting = prefs.getBoolean("show_greeting", true),
+            showWeather = prefs.getBoolean("show_weather", true),
+            weatherCity = prefs.getString("weather_city", "") ?: "",
+            authRequired = prefs.getBoolean("auth_required", false),
+            apiToken = getApiToken(),
+            webServerPort = getWebPort(),
+            autostartOnBoot = isAutostartOnBoot()
+        )
+    }
+
+    fun updatePreferences(
+        language: String? = null,
+        showGreeting: Boolean? = null,
+        showWeather: Boolean? = null,
+        weatherCity: String? = null,
+        authRequired: Boolean? = null,
+        autostartOnBoot: Boolean? = null
+    ): UserPreferences {
+        val ed = prefs.edit()
+        var invalidateWeather = false
+        if (language != null && (language == "ru" || language == "en")) {
+            ed.putString("language", language)
+            invalidateWeather = true
+        }
+        if (showGreeting != null) ed.putBoolean("show_greeting", showGreeting)
+        if (showWeather != null) ed.putBoolean("show_weather", showWeather)
+        if (weatherCity != null) {
+            ed.putString("weather_city", weatherCity.trim())
+            invalidateWeather = true
+        }
+        if (authRequired != null) ed.putBoolean("auth_required", authRequired)
+        if (autostartOnBoot != null) ed.putBoolean("autostart_boot", autostartOnBoot)
+        ed.apply()
+        if (invalidateWeather) weatherClient.invalidate()
+        notifyRefresh("preferences")
+        return getPreferences()
+    }
+
+    fun getDiscoveryInfo(): DiscoveryInfo {
+        val p = getPreferences()
+        return DiscoveryInfo(
+            deviceId = getDeviceId(),
+            model = Build.MODEL,
+            appVersion = BuildConfig.VERSION_NAME,
+            apiVersion = 1,
+            webPort = p.webServerPort,
+            authRequired = p.authRequired,
+            language = p.language,
+            capabilities = listOf("adb", "sideload", "foss", "remote_ws", "sse", "weather", "pinned_apps")
+        )
+    }
+
+    suspend fun getWeather(force: Boolean = false): WeatherInfo {
+        val p = getPreferences()
+        return weatherClient.getWeather(p.weatherCity, p.language, p.showWeather, force)
+    }
+
+    fun getPinnedPackageNames(): List<String> {
+        val raw = prefs.getString("pinned_apps", null) ?: return defaultPinnedPackages
+        return try {
+            val arr = JSONArray(raw)
+            (0 until arr.length()).map { arr.getString(it) }
+        } catch (_: Exception) {
+            defaultPinnedPackages
+        }
+    }
+
+    suspend fun getPinnedApps(): List<PinnedAppItem> = withContext(Dispatchers.IO) {
+        val pm = context.packageManager
+        val installedPkgs = getAllInstalledPackagesMap()
+        val pinned = getPinnedPackageNames()
+        val pidOut = if (pinned.isNotEmpty()) {
+            adb.shell(pinned.joinToString("; ") { "echo \"$it:\$(pidof $it)\"" }).output
+        } else ""
+        val runningSet = pidOut.lines().mapNotNull { line ->
+            val parts = line.split(":", limit = 2)
+            if (parts.size == 2 && parts[1].trim().isNotEmpty()) parts[0].trim() else null
+        }.toSet()
+
+        pinned.map { pkg ->
+            val ai = installedPkgs[pkg]
+            val label = if (ai != null) {
+                try { ai.loadLabel(pm).toString() } catch (_: Exception) { pkg }
+            } else pkg
+            PinnedAppItem(
+                packageName = pkg,
+                label = label,
+                installed = ai != null,
+                running = pkg in runningSet
+            )
+        }
+    }
+
+    suspend fun togglePinnedApp(packageName: String): List<PinnedAppItem> {
+        val current = getPinnedPackageNames().toMutableList()
+        if (packageName in current) {
+            current.remove(packageName)
+        } else {
+            current.add(packageName)
+        }
+        prefs.edit().putString("pinned_apps", JSONArray(current).toString()).apply()
+        notifyRefresh("pinned_apps")
+        return getPinnedApps()
+    }
 
     fun getLocalIpAddress(): String {
         return try {
@@ -101,24 +252,6 @@ class DeviceManager(
         val freeMb = (stat.availableBytes / (1024L * 1024L))
         val usedMb = (totalMb - freeMb).coerceAtLeast(0L)
 
-        var tempC: Int? = null
-        try {
-            val thermalDir = File("/sys/class/thermal")
-            thermalDir.listFiles { f -> f.name.startsWith("thermal_zone") }?.forEach { zone ->
-                val raw = File(zone, "temp").takeIf { it.exists() }?.readText()?.trim()?.toIntOrNull()
-                if (raw != null && raw in 1000..120000) {
-                    val c = raw / 1000
-                    if (tempC == null || c > tempC!!) tempC = c
-                }
-            }
-        } catch (_: Exception) {}
-
-        var uptimeSec = 0L
-        try {
-            val up = File("/proc/uptime").readText().trim().split(" ").firstOrNull()?.toDoubleOrNull()
-            if (up != null) uptimeSec = up.toLong()
-        } catch (_: Exception) {}
-
         val ramTotalMb = memTotalKb / 1024L
         val ramUsedMb = ((memTotalKb - memAvailKb).coerceAtLeast(0L)) / 1024L
 
@@ -135,9 +268,7 @@ class DeviceManager(
             ramTotalMb = ramTotalMb,
             storageUsedMb = usedMb,
             storageTotalMb = totalMb,
-            storageFreeMb = freeMb,
-            tempCelsius = tempC,
-            uptimeSeconds = uptimeSec
+            storageFreeMb = freeMb
         )
     }
 
@@ -198,35 +329,28 @@ class DeviceManager(
     }
 
     suspend fun selectLauncher(id: String): Pair<Boolean, String> {
-        return when (id) {
-            "flauncher" -> {
-                val res = adb.shell(
-                    "pm enable me.efesser.flauncher; " +
-                        "pm disable-user --user 0 com.google.android.apps.tv.launcherx; " +
-                        "pm disable-user --user 0 com.google.android.tungsten.setupwraith; " +
-                        "input keyevent KEYCODE_HOME"
-                )
-                res.ok to res.output
-            }
-            "google_tv" -> {
-                val res = adb.shell(
-                    "pm enable com.google.android.tungsten.setupwraith; " +
-                        "pm enable com.google.android.apps.tv.launcherx; " +
-                        "input keyevent KEYCODE_HOME"
-                )
-                res.ok to res.output
-            }
-            "projectivy" -> {
-                val res = adb.shell(
-                    "pm enable com.spocky.projengmenu; " +
-                        "pm disable-user --user 0 com.google.android.apps.tv.launcherx; " +
-                        "pm disable-user --user 0 com.google.android.tungsten.setupwraith; " +
-                        "input keyevent KEYCODE_HOME"
-                )
-                res.ok to res.output
-            }
-            else -> false to "Unknown launcher id: $id"
+        val res = when (id) {
+            "flauncher" -> adb.shell(
+                "pm enable me.efesser.flauncher; " +
+                    "pm disable-user --user 0 com.google.android.apps.tv.launcherx; " +
+                    "pm disable-user --user 0 com.google.android.tungsten.setupwraith; " +
+                    "input keyevent KEYCODE_HOME"
+            )
+            "google_tv" -> adb.shell(
+                "pm enable com.google.android.tungsten.setupwraith; " +
+                    "pm enable com.google.android.apps.tv.launcherx; " +
+                    "input keyevent KEYCODE_HOME"
+            )
+            "projectivy" -> adb.shell(
+                "pm enable com.spocky.projengmenu; " +
+                    "pm disable-user --user 0 com.google.android.apps.tv.launcherx; " +
+                    "pm disable-user --user 0 com.google.android.tungsten.setupwraith; " +
+                    "input keyevent KEYCODE_HOME"
+            )
+            else -> return false to "Unknown launcher id: $id"
         }
+        if (res.ok) notifyRefresh("launchers")
+        return res.ok to res.output
     }
 
     suspend fun getServices(): List<ServiceItem> = withContext(Dispatchers.IO) {
@@ -247,26 +371,22 @@ class DeviceManager(
     suspend fun toggleService(packageName: String, enable: Boolean): Pair<Boolean, String> {
         val cmd = if (enable) "pm enable $packageName" else "pm disable-user --user 0 $packageName"
         val res = adb.shell(cmd)
+        if (res.ok) notifyRefresh("services")
         return res.ok to res.output
     }
 
     suspend fun applyServicePreset(preset: String): Pair<Boolean, String> {
         val pkgs = curatedServices.map { it.packageName }
         val cmd = when (preset) {
-            "clean" -> {
-                val targets = pkgs.filterNot { it in cleanPresetExcluded }
-                targets.joinToString("; ") { "pm disable-user --user 0 $it" }
-            }
-            "restore_stock" -> {
-                val targets = pkgs + listOf(
-                    "com.google.android.tungsten.setupwraith",
-                    "com.google.android.apps.tv.launcherx"
-                )
-                targets.joinToString("; ") { "pm enable $it" }
-            }
+            "clean" -> pkgs.filterNot { it in cleanPresetExcluded }.joinToString("; ") { "pm disable-user --user 0 $it" }
+            "restore_stock" -> (pkgs + listOf(
+                "com.google.android.tungsten.setupwraith",
+                "com.google.android.apps.tv.launcherx"
+            )).joinToString("; ") { "pm enable $it" }
             else -> return false to "Unknown preset: $preset"
         }
         val res = adb.shell(cmd)
+        if (res.ok) notifyRefresh("services")
         return res.ok to res.output
     }
 
@@ -312,6 +432,7 @@ class DeviceManager(
             else -> return false to "Invalid DNS mode"
         }
         val res = adb.shell(cmd)
+        if (res.ok) notifyRefresh("network")
         return res.ok to res.output
     }
 
@@ -330,6 +451,7 @@ class DeviceManager(
             else -> return false to "Unknown action"
         }
         val res = adb.shell(cmd)
+        if (res.ok) notifyRefresh("network")
         return res.ok to res.output
     }
 
@@ -368,6 +490,7 @@ class DeviceManager(
             else -> return false to "Unknown action: $action"
         }
         val res = adb.shell(cmd)
+        if (res.ok) notifyRefresh("apps")
         return res.ok to res.output
     }
 
@@ -385,6 +508,7 @@ class DeviceManager(
         }
         adb.shell("rm -f $remote")
         val ok = res.ok && res.output.contains("Success")
+        if (ok) notifyRefresh("apps")
         ok to res.output.trim()
     }
 
@@ -466,26 +590,34 @@ class DeviceManager(
                 "settings put global transition_animation_scale $s; " +
                 "settings put global animator_duration_scale $s"
         )
+        if (res.ok) notifyRefresh("qol")
         return res.ok to res.output
     }
 
     suspend fun trimCaches(): Pair<Boolean, String> {
         val res = adb.shell("pm trim-caches 999G")
+        if (res.ok) notifyRefresh("status")
         return res.ok to "Caches trimmed"
     }
 
     suspend fun exportProfile(): JSONObject {
         val qol = getQolSettings()
         val net = getNetworkStatus()
+        val p = getPreferences()
         val disabledServices = getServices().filter { it.installed && !it.enabled }.map { it.packageName }
         val activeLauncher = getLaunchers().firstOrNull { it.active }?.id ?: "flauncher"
         return JSONObject().apply {
             put("app", "TVDeck")
-            put("version", 1)
+            put("version", 2)
+            put("language", p.language)
+            put("showGreeting", p.showGreeting)
+            put("showWeather", p.showWeather)
+            put("weatherCity", p.weatherCity)
             put("animationScale", qol.animationScale.toDouble())
             put("privateDnsMode", net.privateDnsMode)
             put("privateDnsHost", net.privateDnsHost)
             put("activeLauncher", activeLauncher)
+            put("pinnedPackages", JSONArray(getPinnedPackageNames()))
             put("disabledPackages", JSONArray(disabledServices))
         }
     }
@@ -493,6 +625,19 @@ class DeviceManager(
     suspend fun importProfile(json: JSONObject): Pair<Boolean, String> {
         val scale = json.optDouble("animationScale", 0.5).toFloat()
         setAnimationScale(scale)
+
+        if (json.has("language") || json.has("weatherCity")) {
+            updatePreferences(
+                language = json.optString("language", "ru"),
+                showGreeting = json.optBoolean("showGreeting", true),
+                showWeather = json.optBoolean("showWeather", true),
+                weatherCity = json.optString("weatherCity", "")
+            )
+        }
+
+        json.optJSONArray("pinnedPackages")?.let { arr ->
+            prefs.edit().putString("pinned_apps", arr.toString()).apply()
+        }
 
         val dnsMode = json.optString("privateDnsMode", "off")
         val dnsHost = json.optString("privateDnsHost", "")
@@ -515,6 +660,7 @@ class DeviceManager(
             }
             adb.shell(cmds.joinToString("; "))
         }
+        notifyRefresh("all")
         return true to "Profile imported"
     }
 

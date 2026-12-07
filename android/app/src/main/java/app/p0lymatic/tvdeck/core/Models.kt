@@ -16,9 +16,7 @@ data class SystemStatus(
     val ramTotalMb: Long,
     val storageUsedMb: Long,
     val storageTotalMb: Long,
-    val storageFreeMb: Long,
-    val tempCelsius: Int?,
-    val uptimeSeconds: Long
+    val storageFreeMb: Long
 ) {
     fun toJson(): JSONObject = JSONObject().apply {
         put("model", model)
@@ -34,8 +32,6 @@ data class SystemStatus(
         put("storageUsedMb", storageUsedMb)
         put("storageTotalMb", storageTotalMb)
         put("storageFreeMb", storageFreeMb)
-        put("tempCelsius", tempCelsius ?: JSONObject.NULL)
-        put("uptimeSeconds", uptimeSeconds)
     }
 }
 
@@ -146,6 +142,86 @@ data class QolSettings(
         put("animationScale", animationScale.toDouble())
         put("webServerPort", webServerPort)
         put("autostartOnBoot", autostartOnBoot)
+    }
+}
+
+data class WeatherInfo(
+    val location: String,
+    val tempC: Int,
+    val feelsLikeC: Int,
+    val description: String,
+    val iconEmoji: String,
+    val updatedAt: Long,
+    val enabled: Boolean,
+    val error: String? = null
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("location", location)
+        put("tempC", tempC)
+        put("feelsLikeC", feelsLikeC)
+        put("description", description)
+        put("iconEmoji", iconEmoji)
+        put("updatedAt", updatedAt)
+        put("enabled", enabled)
+        put("error", error ?: JSONObject.NULL)
+    }
+}
+
+data class UserPreferences(
+    val language: String,
+    val showGreeting: Boolean,
+    val showWeather: Boolean,
+    val weatherCity: String,
+    val authRequired: Boolean,
+    val apiToken: String,
+    val webServerPort: Int,
+    val autostartOnBoot: Boolean
+) {
+    fun toJson(includeToken: Boolean = true): JSONObject = JSONObject().apply {
+        put("language", language)
+        put("showGreeting", showGreeting)
+        put("showWeather", showWeather)
+        put("weatherCity", weatherCity)
+        put("authRequired", authRequired)
+        if (includeToken) put("apiToken", apiToken)
+        put("webServerPort", webServerPort)
+        put("autostartOnBoot", autostartOnBoot)
+    }
+}
+
+data class PinnedAppItem(
+    val packageName: String,
+    val label: String,
+    val installed: Boolean,
+    val running: Boolean
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("packageName", packageName)
+        put("label", label)
+        put("installed", installed)
+        put("running", running)
+    }
+}
+
+data class DiscoveryInfo(
+    val deviceId: String,
+    val model: String,
+    val appVersion: String,
+    val apiVersion: Int,
+    val webPort: Int,
+    val authRequired: Boolean,
+    val language: String,
+    val capabilities: List<String>
+) {
+    fun toJson(): JSONObject = JSONObject().apply {
+        put("deviceId", deviceId)
+        put("model", model)
+        put("appVersion", appVersion)
+        put("apiVersion", apiVersion)
+        put("webPort", webPort)
+        put("authRequired", authRequired)
+        put("language", language)
+        put("capabilities", JSONArray(capabilities))
     }
 }
 
