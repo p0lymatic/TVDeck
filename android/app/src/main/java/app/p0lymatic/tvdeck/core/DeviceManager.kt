@@ -7,6 +7,8 @@ import android.content.pm.PackageManager
 import android.os.Build
 import android.os.Environment
 import android.os.StatFs
+import android.util.Base64
+import android.view.KeyEvent
 import app.p0lymatic.tvdeck.BuildConfig
 import app.p0lymatic.tvdeck.adb.LocalAdbClient
 import kotlinx.coroutines.Dispatchers
@@ -29,6 +31,10 @@ class DeviceManager(
     val weatherClient = WeatherClient()
     val events = MutableSharedFlow<String>(extraBufferCapacity = 32)
     private val prefs = context.getSharedPreferences("tvdeck_prefs", Context.MODE_PRIVATE)
+    @Volatile
+    private var cachedApps: List<AppInfo>? = null
+    @Volatile
+    private var cachedAppsAt: Long = 0L
 
     data class CuratedServiceSpec(
         val packageName: String,
@@ -455,11 +461,16 @@ class DeviceManager(
         return res.ok to res.output
     }
 
-    suspend fun getInstalledApps(): List<AppInfo> = withContext(Dispatchers.IO) {
+    suspend fun getInstalledApps(force: Boolean = false): List<AppInfo> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val prev = cachedApps
+        if (!force && prev != null && (now - cachedAppsAt) < 30_000L) {
+            return@withContext prev
+        }
         val pm = context.packageManager
         @Suppress("DEPRECATION")
         val packages = pm.getInstalledPackages(PackageManager.MATCH_DISABLED_COMPONENTS)
-        packages.mapNotNull { pi ->
+        val res = packages.mapNotNull { pi ->
             val ai = pi.applicationInfo ?: return@mapNotNull null
             val isSystem = (ai.flags and ApplicationInfo.FLAG_SYSTEM) != 0
             val label = try {
@@ -475,6 +486,9 @@ class DeviceManager(
                 enabled = ai.enabled
             )
         }.sortedWith(compareBy<AppInfo> { it.isSystem }.thenBy { it.label.lowercase() })
+        cachedApps = res
+        cachedAppsAt = System.currentTimeMillis()
+        res
     }
 
     suspend fun appAction(packageName: String, action: String): Pair<Boolean, String> {
@@ -490,7 +504,10 @@ class DeviceManager(
             else -> return false to "Unknown action: $action"
         }
         val res = adb.shell(cmd)
-        if (res.ok) notifyRefresh("apps")
+        if (res.ok) {
+            cachedApps = null
+            notifyRefresh("apps")
+        }
         return res.ok to res.output
     }
 
@@ -508,7 +525,11 @@ class DeviceManager(
         }
         adb.shell("rm -f $remote")
         val ok = res.ok && res.output.contains("Success")
-        if (ok) notifyRefresh("apps")
+        if (ok) {
+            cachedApps = null
+            fossUpdater.invalidateCache()
+            notifyRefresh("apps")
+        }
         ok to res.output.trim()
     }
 
@@ -533,11 +554,18 @@ class DeviceManager(
     suspend fun sendKey(keyCode: String): Pair<Boolean, String> {
         val safeKey = keyCode.replace(Regex("[^A-Z0-9_]"), "")
         if (safeKey.isEmpty()) return false to "Invalid keycode"
+        val code = KeyEvent.keyCodeFromString(safeKey)
+        if (code != KeyEvent.KEYCODE_UNKNOWN) {
+            if (adb.sendFastInputLine("k $code")) return true to "fast"
+        }
         val res = adb.shell("input keyevent $safeKey")
         return res.ok to res.output
     }
 
     suspend fun sendText(text: String): Pair<Boolean, String> {
+        if (text.isEmpty()) return true to ""
+        val b64 = Base64.encodeToString(text.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
+        if (adb.sendFastInputLine("t $b64")) return true to "fast"
         val escaped = text
             .replace("\\", "\\\\")
             .replace("\"", "\\\"")

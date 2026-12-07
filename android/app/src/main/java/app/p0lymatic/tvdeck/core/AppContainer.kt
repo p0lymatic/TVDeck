@@ -9,9 +9,10 @@ object AppContainer {
 
     fun getDeviceManager(context: Context): DeviceManager {
         return manager ?: synchronized(this) {
+            val appCtx = context.applicationContext
             manager ?: DeviceManager(
-                context.applicationContext,
-                LocalAdbClient(context.applicationContext.filesDir)
+                appCtx,
+                LocalAdbClient(appCtx.filesDir, appCtx.applicationInfo.sourceDir)
             ).also { manager = it }
         }
     }

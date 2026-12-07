@@ -3,6 +3,9 @@ package app.p0lymatic.tvdeck.core
 import android.content.Context
 import android.content.pm.PackageManager
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
@@ -12,6 +15,10 @@ import java.net.HttpURLConnection
 import java.net.URL
 
 class FossUpdater(private val context: Context) {
+    @Volatile
+    private var cachedList: List<FossAppStatus>? = null
+    @Volatile
+    private var cachedAt: Long = 0L
 
     data class FossSpec(
         val id: String,
@@ -73,8 +80,22 @@ class FossUpdater(private val context: Context) {
         )
     )
 
-    suspend fun checkAll(): List<FossAppStatus> = withContext(Dispatchers.IO) {
-        specs.map { checkOne(it) }
+    suspend fun checkAll(force: Boolean = false): List<FossAppStatus> = withContext(Dispatchers.IO) {
+        val now = System.currentTimeMillis()
+        val prev = cachedList
+        if (!force && prev != null && (now - cachedAt) < 15 * 60 * 1000L) {
+            return@withContext prev
+        }
+        val res = coroutineScope {
+            specs.map { async { checkOne(it) } }.awaitAll()
+        }
+        cachedList = res
+        cachedAt = System.currentTimeMillis()
+        res
+    }
+
+    fun invalidateCache() {
+        cachedList = null
     }
 
     suspend fun getSpecById(id: String): FossAppStatus? = withContext(Dispatchers.IO) {

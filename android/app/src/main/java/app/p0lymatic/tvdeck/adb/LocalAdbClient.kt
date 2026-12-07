@@ -33,17 +33,28 @@ data class ShellResult(
 
 class LocalAdbClient(
     filesDir: File,
+    private val apkPath: String = "",
     private val host: String = "127.0.0.1",
     private val port: Int = 5555
 ) {
     private val crypto = AdbCrypto(filesDir)
     private val mutex = Mutex()
+    private val inputMutex = Mutex()
     private val localIdCounter = AtomicInteger(1)
 
     private var socket: Socket? = null
     private var input: DataInputStream? = null
     private var output: OutputStream? = null
     private var maxPayload = 256 * 1024
+
+    // Dedicated persistent connection for low-latency InputDaemon
+    private var inputSocket: Socket? = null
+    private var inputIn: DataInputStream? = null
+    private var inputOut: OutputStream? = null
+    private var inputLocalId: Int = 0
+    private var inputRemoteId: Int = 0
+    @Volatile
+    private var inputReady: Boolean = false
 
     private val _state = MutableStateFlow(AdbState.DISCONNECTED)
     val state: StateFlow<AdbState> = _state
@@ -61,10 +72,144 @@ class LocalAdbClient(
     }
 
     suspend fun reconnect(): Boolean = withContext(Dispatchers.IO) {
+        inputMutex.withLock { closeInputLocked() }
         mutex.withLock {
             closeLocked()
             connectLocked()
         }
+    }
+
+    suspend fun sendFastInputLine(line: String): Boolean = withContext(Dispatchers.IO) {
+        if (apkPath.isEmpty()) return@withContext false
+        if (_state.value != AdbState.CONNECTED) {
+            if (!ensureConnected()) return@withContext false
+        }
+        inputMutex.withLock {
+            if (!inputReady || inputSocket?.isClosed != false) {
+                if (!startInputDaemonLocked()) return@withContext false
+            }
+            return@withContext try {
+                val out = inputOut ?: return@withContext false
+                val data = "$line\n".toByteArray(Charsets.UTF_8)
+                sendRawPacket(out, CMD_WRTE, inputLocalId, inputRemoteId, data)
+                true
+            } catch (_: Exception) {
+                closeInputLocked()
+                false
+            }
+        }
+    }
+
+    private fun startInputDaemonLocked(): Boolean {
+        closeInputLocked()
+        return try {
+            val s = Socket()
+            s.connect(InetSocketAddress(host, port), 3000)
+            s.tcpNoDelay = true
+            s.soTimeout = 10000
+            val inp = DataInputStream(s.getInputStream())
+            val out = s.getOutputStream()
+
+            sendRawPacket(out, CMD_CNXN, 0x01000000, 256 * 1024, "host::\u0000".toByteArray(Charsets.UTF_8))
+            var sentSig = false
+            while (true) {
+                val pkt = readRawPacket(inp)
+                when (pkt.cmd) {
+                    CMD_CNXN -> break
+                    CMD_AUTH -> {
+                        if (pkt.arg0 == AUTH_TOKEN && !sentSig) {
+                            sentSig = true
+                            sendRawPacket(out, CMD_AUTH, AUTH_SIGNATURE, 0, crypto.signToken(pkt.payload))
+                        } else {
+                            // Need interactive auth first via main connection
+                            s.close()
+                            return false
+                        }
+                    }
+                    else -> {
+                        s.close()
+                        return false
+                    }
+                }
+            }
+
+            val lid = 777
+            val cmd = "shell:CLASSPATH=$apkPath app_process / app.p0lymatic.tvdeck.adb.InputDaemon\u0000"
+            sendRawPacket(out, CMD_OPEN, lid, 0, cmd.toByteArray(Charsets.UTF_8))
+
+            var rid = 0
+            var ready = false
+            val deadline = System.currentTimeMillis() + 6000L
+            while (System.currentTimeMillis() < deadline) {
+                val pkt = readRawPacket(inp)
+                when (pkt.cmd) {
+                    CMD_OKAY -> if (pkt.arg1 == lid && rid == 0) rid = pkt.arg0
+                    CMD_WRTE -> if (pkt.arg1 == lid) {
+                        if (rid == 0) rid = pkt.arg0
+                        sendRawPacket(out, CMD_OKAY, lid, rid, ByteArray(0))
+                        val text = pkt.payload.toString(Charsets.UTF_8)
+                        if (text.contains("READY")) {
+                            ready = true
+                            break
+                        }
+                        if (text.contains("ERR:")) break
+                    }
+                    CMD_CLSE -> if (pkt.arg1 == lid) break
+                }
+            }
+
+            if (!ready || rid == 0) {
+                s.close()
+                return false
+            }
+
+            s.soTimeout = 0
+            inputSocket = s
+            inputIn = inp
+            inputOut = out
+            inputLocalId = lid
+            inputRemoteId = rid
+            inputReady = true
+
+            // Background reader to keep adbd ACKs flowing and detect stream close
+            Thread {
+                try {
+                    while (inputReady) {
+                        val pkt = readRawPacket(inp)
+                        if (pkt.cmd == CMD_WRTE && pkt.arg1 == lid) {
+                            synchronized(out) {
+                                sendRawPacket(out, CMD_OKAY, lid, rid, ByteArray(0))
+                            }
+                        } else if (pkt.cmd == CMD_CLSE && pkt.arg1 == lid) {
+                            break
+                        }
+                    }
+                } catch (_: Exception) {
+                } finally {
+                    inputReady = false
+                }
+            }.apply {
+                isDaemon = true
+                name = "TVDeck-InputDaemon-Reader"
+                start()
+            }
+            true
+        } catch (_: Exception) {
+            closeInputLocked()
+            false
+        }
+    }
+
+    private fun closeInputLocked() {
+        inputReady = false
+        try { inputIn?.close() } catch (_: Exception) {}
+        try { inputOut?.close() } catch (_: Exception) {}
+        try { inputSocket?.close() } catch (_: Exception) {}
+        inputIn = null
+        inputOut = null
+        inputSocket = null
+        inputLocalId = 0
+        inputRemoteId = 0
     }
 
     private fun connectLocked(): Boolean {
@@ -202,12 +347,10 @@ class LocalAdbClient(
                 val mtime = (System.currentTimeMillis() / 1000L).toInt()
                 writeSyncChunk(localId, remoteId, syncHeader("DONE", mtime))
 
-                // Expect sync OKAY inside WRTE
                 val syncResp = readSyncResponse(localId, remoteId)
                 writeSyncChunk(localId, remoteId, syncHeader("QUIT", 0))
                 sendPacket(CMD_CLSE, localId, remoteId, ByteArray(0))
 
-                // Drain until CLSE
                 while (true) {
                     val pkt = readPacket()
                     if (pkt.cmd == CMD_CLSE && pkt.arg1 == localId) break
@@ -268,6 +411,15 @@ class LocalAdbClient(
 
     private fun sendPacket(cmd: Int, arg0: Int, arg1: Int, payload: ByteArray) {
         val out = output ?: throw IllegalStateException("No output stream")
+        sendRawPacket(out, cmd, arg0, arg1, payload)
+    }
+
+    private fun readPacket(): Packet {
+        val inp = input ?: throw IllegalStateException("No input stream")
+        return readRawPacket(inp)
+    }
+
+    private fun sendRawPacket(out: OutputStream, cmd: Int, arg0: Int, arg1: Int, payload: ByteArray) {
         var sum = 0
         for (b in payload) {
             sum += (b.toInt() and 0xFF)
@@ -280,15 +432,16 @@ class LocalAdbClient(
         header.putInt(sum)
         header.putInt(cmd xor -1)
 
-        out.write(header.array())
-        if (payload.isNotEmpty()) {
-            out.write(payload)
+        synchronized(out) {
+            out.write(header.array())
+            if (payload.isNotEmpty()) {
+                out.write(payload)
+            }
+            out.flush()
         }
-        out.flush()
     }
 
-    private fun readPacket(): Packet {
-        val inp = input ?: throw IllegalStateException("No input stream")
+    private fun readRawPacket(inp: DataInputStream): Packet {
         val hdrBytes = ByteArray(24)
         inp.readFully(hdrBytes)
         val hdr = ByteBuffer.wrap(hdrBytes).order(ByteOrder.LITTLE_ENDIAN)
@@ -296,8 +449,8 @@ class LocalAdbClient(
         val arg0 = hdr.int
         val arg1 = hdr.int
         val len = hdr.int
-        hdr.int // crc
-        hdr.int // magic
+        hdr.int
+        hdr.int
         val payload = ByteArray(len)
         if (len > 0) {
             inp.readFully(payload)
