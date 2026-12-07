@@ -64,6 +64,8 @@ import app.p0lymatic.tvdeck.companion.data.MdnsBrowser
 import app.p0lymatic.tvdeck.companion.data.NetworkStatus
 import app.p0lymatic.tvdeck.companion.data.PinnedAppItem
 import app.p0lymatic.tvdeck.companion.data.QolSettings
+import app.p0lymatic.tvdeck.companion.data.SelfUpdateInfo
+import app.p0lymatic.tvdeck.companion.data.SelfUpdater
 import app.p0lymatic.tvdeck.companion.data.ServiceItem
 import app.p0lymatic.tvdeck.companion.data.SystemStatus
 import app.p0lymatic.tvdeck.companion.data.ThemeMode
@@ -190,7 +192,12 @@ private fun CompanionApp(
 
     var showConnectSheet by remember { mutableStateOf(false) }
     var remoteBackToTv by remember { mutableStateOf(repo.isRemoteBackToTv()) }
+    var selfUpdate by remember { mutableStateOf<SelfUpdateInfo?>(null) }
     val haptics = LocalHapticFeedback.current
+
+    LaunchedEffect(Unit) {
+        selfUpdate = SelfUpdater.checkForUpdate()
+    }
 
     BackHandler(enabled = tab != CompanionTab.OVERVIEW) {
         if (tab == CompanionTab.REMOTE && remoteBackToTv && activeDevice != null) {
@@ -395,6 +402,7 @@ private fun CompanionApp(
                     prefs = prefs,
                     weather = weather,
                     pinned = pinned,
+                    selfUpdate = selfUpdate,
                     s = s,
                     lang = lang,
                     onOpenConnect = { showConnectSheet = true },
@@ -424,6 +432,8 @@ private fun CompanionApp(
                         remoteBackToTv = it
                         repo.setRemoteBackToTv(it)
                     },
+                    selfUpdate = selfUpdate,
+                    onSelfUpdateChange = { selfUpdate = it },
                     onRefreshPrefs = ::refreshCore,
                     s = s,
                     onToast = ::toast

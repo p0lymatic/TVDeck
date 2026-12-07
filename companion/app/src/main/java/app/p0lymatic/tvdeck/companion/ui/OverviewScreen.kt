@@ -40,12 +40,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
 import app.p0lymatic.tvdeck.companion.data.PinnedAppItem
+import app.p0lymatic.tvdeck.companion.data.SelfUpdateInfo
+import app.p0lymatic.tvdeck.companion.data.SelfUpdater
 import app.p0lymatic.tvdeck.companion.data.SystemStatus
 import app.p0lymatic.tvdeck.companion.data.TvDeckApiClient
 import app.p0lymatic.tvdeck.companion.data.UserPreferences
 import app.p0lymatic.tvdeck.companion.data.WeatherInfo
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
@@ -57,6 +64,7 @@ fun OverviewScreen(
     prefs: UserPreferences?,
     weather: WeatherInfo?,
     pinned: List<PinnedAppItem>,
+    selfUpdate: SelfUpdateInfo?,
     s: CompanionStrings,
     lang: String,
     onOpenConnect: () -> Unit,
@@ -64,6 +72,8 @@ fun OverviewScreen(
     onToast: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
+    var dlProgress by remember { mutableStateOf<Float?>(null) }
 
     if (!hasDevice) {
         Box(
@@ -99,6 +109,52 @@ fun OverviewScreen(
             .padding(horizontal = 16.dp, vertical = 8.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
+        if (selfUpdate?.updateAvailable == true && selfUpdate.downloadUrl != null) {
+            Surface(
+                shape = MaterialTheme.shapes.large,
+                color = MaterialTheme.colorScheme.secondaryContainer,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(modifier = Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(Modifier.weight(1f)) {
+                            Text(s.appUpdateTitle, style = MaterialTheme.typography.titleMedium)
+                            Text(
+                                "v${selfUpdate.currentVersion} → ${selfUpdate.latestVersion ?: ""}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.8f)
+                            )
+                        }
+                        FilledTonalButton(
+                            enabled = dlProgress == null,
+                            onClick = {
+                                scope.launch {
+                                    dlProgress = 0f
+                                    val (ok, msg) = SelfUpdater.downloadAndInstall(context, selfUpdate.downloadUrl) {
+                                        dlProgress = it
+                                    }
+                                    dlProgress = null
+                                    if (!ok) onToast(msg)
+                                }
+                            }
+                        ) {
+                            Text(if (dlProgress != null) "..." else s.update)
+                        }
+                    }
+                    if (dlProgress != null) {
+                        LinearProgressIndicator(
+                            progress = { dlProgress ?: 0f },
+                            modifier = Modifier.fillMaxWidth().height(6.dp),
+                            strokeCap = StrokeCap.Round
+                        )
+                    }
+                }
+            }
+        }
         // Hero Greeting + Weather Card
         if (prefs == null || prefs.showGreeting || prefs.showWeather) {
             Surface(

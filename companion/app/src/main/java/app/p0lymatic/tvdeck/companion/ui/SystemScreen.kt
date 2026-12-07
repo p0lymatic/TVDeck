@@ -33,10 +33,14 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
+import app.p0lymatic.tvdeck.companion.BuildConfig
 import app.p0lymatic.tvdeck.companion.data.LauncherInfo
 import app.p0lymatic.tvdeck.companion.data.NetworkStatus
 import app.p0lymatic.tvdeck.companion.data.QolSettings
+import app.p0lymatic.tvdeck.companion.data.SelfUpdateInfo
+import app.p0lymatic.tvdeck.companion.data.SelfUpdater
 import app.p0lymatic.tvdeck.companion.data.ServiceItem
 import app.p0lymatic.tvdeck.companion.data.ThemeMode
 import app.p0lymatic.tvdeck.companion.data.TvDeckApiClient
@@ -57,6 +61,8 @@ fun SystemScreen(
     onThemeChange: (ThemeMode) -> Unit,
     remoteBackToTv: Boolean,
     onRemoteBackToTvChange: (Boolean) -> Unit,
+    selfUpdate: SelfUpdateInfo?,
+    onSelfUpdateChange: (SelfUpdateInfo?) -> Unit,
     onRefreshPrefs: () -> Unit,
     s: CompanionStrings,
     onToast: (String) -> Unit
@@ -90,7 +96,7 @@ fun SystemScreen(
             0 -> LaunchersSub(api, launchers, onRefreshSystem, s, onToast)
             1 -> ServicesSub(api, services, onRefreshSystem, s, onToast)
             2 -> NetworkSub(api, network, onRefreshSystem, onToast)
-            else -> SettingsSub(api, prefs, qol, onRefreshSystem, themeMode, onThemeChange, remoteBackToTv, onRemoteBackToTvChange, onRefreshPrefs, s, onToast)
+            else -> SettingsSub(api, prefs, qol, onRefreshSystem, themeMode, onThemeChange, remoteBackToTv, onRemoteBackToTvChange, selfUpdate, onSelfUpdateChange, onRefreshPrefs, s, onToast)
         }
     }
 }
@@ -344,11 +350,14 @@ private fun SettingsSub(
     onThemeChange: (ThemeMode) -> Unit,
     remoteBackToTv: Boolean,
     onRemoteBackToTvChange: (Boolean) -> Unit,
+    selfUpdate: SelfUpdateInfo?,
+    onSelfUpdateChange: (SelfUpdateInfo?) -> Unit,
     onRefreshPrefs: () -> Unit,
     s: CompanionStrings,
     onToast: (String) -> Unit
 ) {
     val scope = rememberCoroutineScope()
+    val context = LocalContext.current
     var city by remember(prefs?.weatherCity) { mutableStateOf(prefs?.weatherCity ?: "") }
 
     Column(
@@ -476,6 +485,45 @@ private fun SettingsSub(
                             }
                         }) { Text("${scale}x") }
                     }
+                }
+            }
+        }
+
+        Surface(
+            shape = MaterialTheme.shapes.medium,
+            color = MaterialTheme.colorScheme.surfaceContainer,
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Row(
+                modifier = Modifier.padding(16.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                Column(Modifier.weight(1f)) {
+                    Text("${s.appUpdateTitle} (v${BuildConfig.VERSION_NAME})", style = MaterialTheme.typography.titleMedium)
+                    Text(
+                        if (selfUpdate?.updateAvailable == true) "Latest: ${selfUpdate.latestVersion}" else "github.com/p0lymatic/TVDeck",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                }
+                FilledTonalButton(onClick = {
+                    scope.launch {
+                        if (selfUpdate?.updateAvailable == true && selfUpdate.downloadUrl != null) {
+                            onToast("Downloading...")
+                            val (ok, msg) = SelfUpdater.downloadAndInstall(context, selfUpdate.downloadUrl) {}
+                            if (!ok) onToast(msg)
+                        } else {
+                            val info = SelfUpdater.checkForUpdate()
+                            onSelfUpdateChange(info)
+                            onToast(
+                                if (info.updateAvailable) "${s.appUpdateTitle}: ${info.latestVersion}"
+                                else "v${BuildConfig.VERSION_NAME} (latest)"
+                            )
+                        }
+                    }
+                }) {
+                    Text(if (selfUpdate?.updateAvailable == true) s.update else s.checkUpdates)
                 }
             }
         }
